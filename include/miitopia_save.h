@@ -34,8 +34,11 @@ static const u32 HERO_MIN_SIZE_JP   = 0x08u + (u32)MIITOPIA_PARTY_SLOTS * HERO_S
 
 static const u32 MIITOPIA_MAX_EXP = 2983350u;
 
+static const u32 HERO_MAGIC_VERSION    = 0x0000000Cu;
+static const u32 COTTAGE_MAGIC_VERSION = 0x00000003u;
+static const u32 COTTAGE_MAX_MIIS      = 90u;
+
 extern const u8 COMMON_MAGIC[8];
-extern const u8 HERO_MAGIC[8];
 extern const u8 QUEST_MAGIC[8];
 
 enum SaveRegion {
@@ -103,6 +106,9 @@ struct MiitopiaSaveSummary {
     bool bananasAboveGameCap;
     bool candiesAboveGameCap;
 
+    u32 declaredPartyCount;
+    u32 declaredVillaCount;
+
     PartyMiiSummary party[MIITOPIA_PARTY_SLOTS];
     int occupiedPartyCount;
 
@@ -113,6 +119,7 @@ struct MiitopiaSaveSummary {
 void utf16leToUtf8(char* outUtf8, size_t maxOutBytes, const u8* inBytes, size_t maxCodeUnits);
 u16 readU16LE(const std::vector<u8>& buf, size_t offset);
 u32 readU32LE(const std::vector<u8>& buf, size_t offset);
+u32 computeCrc32(const u8* data, size_t len);
 
 const char* getRegionCode(SaveRegion reg);
 const char* getSourceTag(SaveSourceType type);

@@ -33,14 +33,14 @@ static void writeAsciiAsUtf16LE(std::vector<u8>& buf, size_t off, const char* s,
     }
 }
 
-static RawSaveFolder makeSyntheticSave(bool isJp, size_t heroSizeOverride = 0) {
+static RawSaveFolder makeSyntheticSave(bool isJp, size_t heroSizeOverride = 0, u32 declaredPartyCount = 6u) {
     RawSaveFolder raw;
     for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
         raw.files[i].present = true;
     }
 
     // 0: common.sav
-    std::vector<u8> common(0x1000u, 0);
+    std::vector<u8> common(0x2E68u, 0);
     memcpy(common.data(), COMMON_MAGIC, 8);
     writeU32LE(common, COMMON_OFF_GOLD, 123456u);
     writeU16LE(common, COMMON_OFF_BANANAS, 42u);
@@ -51,10 +51,11 @@ static RawSaveFolder makeSyntheticSave(bool isJp, size_t heroSizeOverride = 0) {
 
     // 1: hero.sav
     const u32 stride = isJp ? HERO_STRIDE_JP : HERO_STRIDE_WEST;
-    const size_t heroMin = isJp ? HERO_MIN_SIZE_JP : HERO_MIN_SIZE_WEST;
-    const size_t heroSz  = (heroSizeOverride > 0) ? heroSizeOverride : heroMin;
+    const size_t heroDefault = isJp ? HERO_MIN_SIZE_JP : (HERO_MIN_SIZE_WEST + 8u);
+    const size_t heroSz      = (heroSizeOverride > 0) ? heroSizeOverride : heroDefault;
     std::vector<u8> hero(heroSz, 0);
-    memcpy(hero.data(), HERO_MAGIC, 8);
+    writeU32LE(hero, 0, HERO_MAGIC_VERSION);
+    writeU32LE(hero, 4, declaredPartyCount);
 
     auto setMii = [&](int slot, const char* name, const char* warCry, u8 jobId, u32 exp) {
         u32 slotBase = 0x08u + (u32)slot * stride;
@@ -76,28 +77,40 @@ static RawSaveFolder makeSyntheticSave(bool isJp, size_t heroSizeOverride = 0) {
         }
     };
 
-    setMii(0, "Kiyoshi",   "Let us go!", 0,    0u);       // Warrior Lv.1
-    setMii(1, "Aria",      "Fire!",      4,    9u);       // Pop Star (M) Lv.1
-    setMii(2, "Melody",    "Encore!",    5,    10u);      // Pop Star (F) Lv.2
-    setMii(3, "Vlad",      "Bite!",      6,    340u);     // Vampire Lv.5
-    setMii(4, "Sylph",     "Arrow!",     14,   2983350u); // Elf Lv.50
-    setMii(5, "Wanderer",  "Hi!",        0xFF, 0u);       // Traveler
-    // Slots 6..9 left empty (0x00 name, 0x00 miidata, 0x00 job)
+    if (declaredPartyCount >= 1u) setMii(0, "Kiyoshi",   "Let us go!", 0,    0u);       // Warrior Lv.1
+    if (declaredPartyCount >= 2u) setMii(1, "Aria",      "Fire!",      4,    9u);       // Pop Star (M) Lv.1
+    if (declaredPartyCount >= 3u) setMii(2, "Melody",    "Encore!",    5,    10u);      // Pop Star (F) Lv.2
+    if (declaredPartyCount >= 4u) setMii(3, "Vlad",      "Bite!",      6,    340u);     // Vampire Lv.5
+    if (declaredPartyCount >= 5u) setMii(4, "Sylph",     "Arrow!",     14,   2983350u); // Elf Lv.50
+    if (declaredPartyCount >= 6u) setMii(5, "Wanderer",  "Hi!",        0xFF, 0u);       // Traveler
 
     raw.files[1].bytes = hero;
     raw.files[1].size  = hero.size();
 
     // 2: quest.sav
-    std::vector<u8> quest(0x5000u, 0);
+    std::vector<u8> quest(0x4E20u, 0);
     memcpy(quest.data(), QUEST_MAGIC, 8);
     raw.files[2].bytes = quest;
     raw.files[2].size  = quest.size();
 
-    // 3..6: cottage.sav, event_flag, map_flag, stage_flag
-    for (int i = 3; i < MIITOPIA_FILE_COUNT; i++) {
-        std::vector<u8> dummy(256u, (u8)(i + 1));
-        raw.files[i].bytes = dummy;
-        raw.files[i].size  = dummy.size();
+    // 3: cottage.sav (version=3, villaCount=0)
+    std::vector<u8> cottage(256u, 0);
+    writeU32LE(cottage, 0, COTTAGE_MAGIC_VERSION);
+    writeU32LE(cottage, 4, 0u);
+    raw.files[3].bytes = cottage;
+    raw.files[3].size  = cottage.size();
+
+    // 4..6: event_flag, map_flag, stage_flag (u32 crc32, u32 count, count*4 payload)
+    for (int i = 4; i < MIITOPIA_FILE_COUNT; i++) {
+        const u32 entryCount = 62u;
+        std::vector<u8> flagBuf(8u + entryCount * 4u, 0);
+        for (size_t b = 8; b < flagBuf.size(); b++) {
+            flagBuf[b] = (u8)((i * 31u + b) & 0xFFu);
+        }
+        writeU32LE(flagBuf, 0, computeCrc32(flagBuf.data() + 8, flagBuf.size() - 8));
+        writeU32LE(flagBuf, 4, entryCount);
+        raw.files[i].bytes = flagBuf;
+        raw.files[i].size  = flagBuf.size();
     }
 
     return raw;
@@ -371,6 +384,78 @@ static void testCheckpointAndTestFolderDiscovery() {
     printf("[PASS] testCheckpointAndTestFolderDiscovery\n");
 }
 
+static void testEarlyGamePartyCounts() {
+    // Party of 1 (new save)
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 1u);
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+        assert(sum.declaredPartyCount == 1u);
+        assert(sum.occupiedPartyCount == 1);
+    }
+    // Party of 3
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 3u);
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+        assert(sum.declaredPartyCount == 3u);
+        assert(sum.occupiedPartyCount == 3);
+    }
+    // Full party of 10
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 10u);
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(sum.declaredPartyCount == 10u);
+    }
+    // Invalid party count > 10 refused
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 11u);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+    }
+    printf("[PASS] testEarlyGamePartyCounts\n");
+}
+
+static void testCottageAndFlagIntegrityRefusal() {
+    // Bad cottage.sav version
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        writeU32LE(raw.files[3].bytes, 0, 99u);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "cottage.sav") != nullptr);
+    }
+    // Bad cottage.sav villa count (> 90)
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        writeU32LE(raw.files[3].bytes, 4, 91u);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "cottage.sav") != nullptr);
+    }
+    // Corrupted event_flag CRC32
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[4].bytes[12] ^= 0xFFu;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "event_flag") != nullptr);
+        assert(strstr(sum.refusalReason, "CRC32") != nullptr);
+    }
+    // Truncated stage_flag length mismatch
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[6].bytes.pop_back();
+        raw.files[6].size = raw.files[6].bytes.size();
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "stage_flag") != nullptr);
+    }
+    printf("[PASS] testCottageAndFlagIntegrityRefusal\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -379,6 +464,8 @@ int main() {
     testWrongRegionRefusal();
     testHighExistingBrionjvValues();
     testCheckpointAndTestFolderDiscovery();
+    testEarlyGamePartyCounts();
+    testCottageAndFlagIntegrityRefusal();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

@@ -18,7 +18,6 @@ const char* const MIITOPIA_SAVE_FILES[MIITOPIA_FILE_COUNT] = {
 };
 
 const u8 COMMON_MAGIC[8] = {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-const u8 HERO_MAGIC[8]   = {0x0C, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00};
 const u8 QUEST_MAGIC[8]  = {0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
 // 50-entry cumulative EXP table for levels 1..50 (shared across all 14 jobs).
@@ -80,6 +79,20 @@ u32 readU32LE(const std::vector<u8>& buf, size_t offset) {
          | ((u32)buf[offset + 1] << 8)
          | ((u32)buf[offset + 2] << 16)
          | ((u32)buf[offset + 3] << 24);
+}
+
+u32 computeCrc32(const u8* data, size_t len) {
+    u32 crc = 0xFFFFFFFFu;
+    if (data) {
+        for (size_t i = 0; i < len; i++) {
+            crc ^= (u32)data[i];
+            for (int b = 0; b < 8; b++) {
+                u32 mask = (u32)(-(int)(crc & 1u));
+                crc = (crc >> 1) ^ (0xEDB88320u & mask);
+            }
+        }
+    }
+    return crc ^ 0xFFFFFFFFu;
 }
 
 const char* getRegionCode(SaveRegion reg) {
@@ -295,10 +308,11 @@ bool validateAndParseSave(const RawSaveFolder& raw,
         return false;
     }
 
-    // Gate 3: Magic headers and minimum file sizes
-    const std::vector<u8>& commonBytes = raw.files[0].bytes;
-    const std::vector<u8>& heroBytes   = raw.files[1].bytes;
-    const std::vector<u8>& questBytes  = raw.files[2].bytes;
+    // Gate 3: Magic headers, sizes, and integrity checks across all 7 files
+    const std::vector<u8>& commonBytes  = raw.files[0].bytes;
+    const std::vector<u8>& heroBytes    = raw.files[1].bytes;
+    const std::vector<u8>& questBytes   = raw.files[2].bytes;
+    const std::vector<u8>& cottageBytes = raw.files[3].bytes;
 
     if (commonBytes.size() < COMMON_MIN_SIZE || memcmp(commonBytes.data(), COMMON_MAGIC, 8) != 0) {
         snprintf(out.refusalReason, sizeof(out.refusalReason),
@@ -307,10 +321,19 @@ bool validateAndParseSave(const RawSaveFolder& raw,
         return false;
     }
 
-    if (heroBytes.size() < HERO_MIN_SIZE_JP || memcmp(heroBytes.data(), HERO_MAGIC, 8) != 0) {
+    if (heroBytes.size() < HERO_MIN_SIZE_JP) {
         snprintf(out.refusalReason, sizeof(out.refusalReason),
-                 "Invalid hero.sav header or file too small (need >= 0x%X bytes).",
-                 (unsigned)HERO_MIN_SIZE_JP);
+                 "hero.sav too small (%lu bytes, need >= 0x%X).",
+                 (unsigned long)heroBytes.size(), (unsigned)HERO_MIN_SIZE_JP);
+        return false;
+    }
+    const u32 heroVersion = readU32LE(heroBytes, 0);
+    const u32 partyCount  = readU32LE(heroBytes, 4);
+    if (heroVersion != HERO_MAGIC_VERSION || partyCount > (u32)MIITOPIA_PARTY_SLOTS) {
+        snprintf(out.refusalReason, sizeof(out.refusalReason),
+                 "Invalid hero.sav header (ver=0x%lX count=%lu, expected ver=0x%lX count<=%d).",
+                 (unsigned long)heroVersion, (unsigned long)partyCount,
+                 (unsigned long)HERO_MAGIC_VERSION, MIITOPIA_PARTY_SLOTS);
         return false;
     }
 
@@ -318,6 +341,48 @@ bool validateAndParseSave(const RawSaveFolder& raw,
         snprintf(out.refusalReason, sizeof(out.refusalReason),
                  "Invalid quest.sav header or file too small.");
         return false;
+    }
+
+    if (cottageBytes.size() < 8) {
+        snprintf(out.refusalReason, sizeof(out.refusalReason),
+                 "Invalid cottage.sav: file too small.");
+        return false;
+    }
+    const u32 cottageVersion = readU32LE(cottageBytes, 0);
+    const u32 villaCount     = readU32LE(cottageBytes, 4);
+    if (cottageVersion != COTTAGE_MAGIC_VERSION || villaCount > COTTAGE_MAX_MIIS) {
+        snprintf(out.refusalReason, sizeof(out.refusalReason),
+                 "Invalid cottage.sav header (ver=0x%lX count=%lu).",
+                 (unsigned long)cottageVersion, (unsigned long)villaCount);
+        return false;
+    }
+
+    for (int f = 4; f <= 6; f++) {
+        const std::vector<u8>& fb = raw.files[f].bytes;
+        if (fb.size() < 8) {
+            snprintf(out.refusalReason, sizeof(out.refusalReason),
+                     "Invalid %s: file too small.", MIITOPIA_SAVE_FILES[f]);
+            return false;
+        }
+        const u32 storedCrc  = readU32LE(fb, 0);
+        const u32 entryCount = readU32LE(fb, 4);
+        if ((u64)entryCount * 4ULL + 8ULL != (u64)fb.size()) {
+            snprintf(out.refusalReason, sizeof(out.refusalReason),
+                     "Invalid %s length (%lu entries vs %llu bytes).",
+                     MIITOPIA_SAVE_FILES[f],
+                     (unsigned long)entryCount,
+                     (unsigned long long)fb.size());
+            return false;
+        }
+        const u32 calcCrc = computeCrc32(fb.data() + 8, fb.size() - 8);
+        if (calcCrc != storedCrc) {
+            snprintf(out.refusalReason, sizeof(out.refusalReason),
+                     "CRC32 mismatch in %s (stored 0x%08lX != calc 0x%08lX).",
+                     MIITOPIA_SAVE_FILES[f],
+                     (unsigned long)storedCrc,
+                     (unsigned long)calcCrc);
+            return false;
+        }
     }
 
     PartyMiiSummary westParty[MIITOPIA_PARTY_SLOTS];
@@ -391,6 +456,8 @@ bool validateAndParseSave(const RawSaveFolder& raw,
     // Gate 4: Populate validated resources & read-only notices
     out.valid = true;
     out.detectedRegion = resolvedRegion;
+    out.declaredPartyCount = partyCount;
+    out.declaredVillaCount = villaCount;
     out.occupiedPartyCount = chosenOccupied;
     for (int i = 0; i < MIITOPIA_PARTY_SLOTS; i++) {
         out.party[i] = chosenParty[i];
@@ -459,6 +526,11 @@ std::string formatInspectReport(const SaveSourceInfo& src,
     } else {
         snprintf(line, sizeof(line), "Notice: %s\n", summary.readOnlyNotice);
         out += line;
+        snprintf(line, sizeof(line),
+                 "Declared Party Count: %lu | Declared Villa Count: %lu | Flag CRC32: OK\n",
+                 (unsigned long)summary.declaredPartyCount,
+                 (unsigned long)summary.declaredVillaCount);
+        out += line;
     }
 
     out += "\n--- 7-File Inventory ---\n";
@@ -496,7 +568,8 @@ std::string formatInspectReport(const SaveSourceInfo& src,
         out += line;
 
         out += "\n--- Party Summary (hero.sav, 10 slots, read-only) ---\n";
-        snprintf(line, sizeof(line), "  Occupied slots: %d / %d\n",
+        snprintf(line, sizeof(line), "  Declared count: %lu | Occupied slots: %d / %d\n",
+                 (unsigned long)summary.declaredPartyCount,
                  summary.occupiedPartyCount, MIITOPIA_PARTY_SLOTS);
         out += line;
 

@@ -4,7 +4,7 @@ On-device save editor for *Miitopia* on the **Nintendo 3DS** (not Nintendo Switc
 
 ## Status
 
-**Milestone 1 (Read-Only Inspector) implemented** ([`#1`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/1), [`#2`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2), [`#3`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [`#4`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4)).
+**Milestone 1 (Read-Only Inspector) implemented** ([`#1`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/1), [`#2`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2), [`#3`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [`#4`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4), [`#12`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)).
 No public write release exists yet. Milestone 1 is strictly read-only and does not write to any save file or save archive.
 
 > [!IMPORTANT]
@@ -15,7 +15,7 @@ No public write release exists yet. Milestone 1 is strictly read-only and does n
 *Miitopia* on 3DS splits its save across 7 files (`common.sav`, `hero.sav`, `quest.sav`, `cottage.sav`, `event_flag`, `map_flag`, `stage_flag`). Out-of-sync files can make the game delete the save, so v1 puts safety ahead of features:
 
 - **Multi-source discovery & Save Source Picker ([#2](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2)):** Probes Cartridge, SD Digital, Checkpoint folders (`sdmc:/3ds/Checkpoint/saves/0x01B4E*`, `0x01B4F*`, `0x01788*`, skipping Demo/Casting folders), and `sdmc:/3ds/mtse/test_save/`.
-- **4-gate save validation & refusal ([#3](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3)):** Requires all 7 files, verifies `common.sav`, `hero.sav`, and `quest.sav` magic headers, cross-checks US/EU (`0x398`) vs JP (`0x378`) layout, and refuses mismatched or unidentified saves. JP saves open read-only in v1 until verified on a real JP save.
+- **4-gate save validation & refusal ([#3](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [#12](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)):** Requires all 7 files, verifies `common.sav`/`hero.sav`/`quest.sav`/`cottage.sav` headers (including `0..10` early-game party counts), checks IEEE CRC32 and entry counts on `event_flag`/`map_flag`/`stage_flag`, cross-checks US/EU (`0x398`) vs JP (`0x378`) layout, and refuses mismatched or unidentified saves. JP saves open read-only in v1 until verified on a real JP save.
 - **Read-only Summary & Diagnostic Log ([#4](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4)):** Displays Gold, Game Tickets, HP Bananas, MP Candies, read-only Party Summary (`hero.sav` 10 slots), 7-file sizes/headers, and writes `sdmc:/3ds/mtse/inspect_log.txt`.
 - **Upcoming milestones:**
   - **M2 ([#5](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/5)-[#7](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/7)):** Whole-folder timestamped backup with SHA-256 manifest, in-app verified 7-file restore, and crash recovery journal.
