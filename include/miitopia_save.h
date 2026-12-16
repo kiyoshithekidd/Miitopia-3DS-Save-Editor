@@ -1,0 +1,132 @@
+#pragma once
+
+#include "platform_types.h"
+
+#include <stddef.h>
+#include <string>
+#include <vector>
+
+static const u32 MIITOPIA_TITLE_HIGH   = 0x00040000u;
+static const u32 MIITOPIA_TITLE_LOW_US = 0x001B4E00u;
+static const u32 MIITOPIA_TITLE_LOW_EU = 0x001B4F00u;
+static const u32 MIITOPIA_TITLE_LOW_JP = 0x00178800u;
+
+static const int MIITOPIA_FILE_COUNT = 7;
+extern const char* const MIITOPIA_SAVE_FILES[MIITOPIA_FILE_COUNT];
+
+static const u32 MAX_GOLD         = 999999u;
+static const u16 MAX_GAME_TICKETS = 999u;
+static const u16 MAX_HP_BANANAS   = 999u;
+static const u16 MAX_MP_CANDIES   = 999u;
+
+static const int MIITOPIA_PARTY_SLOTS = 10;
+static const u32 HERO_STRIDE_WEST = 0x398u;
+static const u32 HERO_STRIDE_JP   = 0x378u;
+
+static const u32 COMMON_OFF_GOLD    = 0x0024u;
+static const u32 COMMON_OFF_BANANAS = 0x0028u;
+static const u32 COMMON_OFF_CANDIES = 0x002Au;
+static const u32 COMMON_OFF_TICKETS = 0x083Au;
+static const u32 COMMON_MIN_SIZE    = 0x083Cu;
+
+static const u32 HERO_MIN_SIZE_WEST = 0x08u + (u32)MIITOPIA_PARTY_SLOTS * HERO_STRIDE_WEST;
+static const u32 HERO_MIN_SIZE_JP   = 0x08u + (u32)MIITOPIA_PARTY_SLOTS * HERO_STRIDE_JP;
+
+static const u32 MIITOPIA_MAX_EXP = 2983350u;
+
+extern const u8 COMMON_MAGIC[8];
+extern const u8 HERO_MAGIC[8];
+extern const u8 QUEST_MAGIC[8];
+
+enum SaveRegion {
+    REGION_UNKNOWN = 0,
+    REGION_US,
+    REGION_EU,
+    REGION_JP,
+    REGION_US_OR_EU
+};
+
+enum SaveSourceType {
+    SOURCE_CARTRIDGE = 0,
+    SOURCE_SD_DIGITAL,
+    SOURCE_CHECKPOINT,
+    SOURCE_TEST_FOLDER
+};
+
+struct SaveSourceInfo {
+    SaveSourceType type;
+    SaveRegion hintRegion;
+    u32 titleLowId;
+    u32 mediaType;
+    char displayLabel[64];
+    char subLabel[96];
+    char sdDirPath[256];
+};
+
+struct RawSaveFile {
+    bool present;
+    u64 size;
+    std::vector<u8> bytes;
+};
+
+struct RawSaveFolder {
+    RawSaveFile files[MIITOPIA_FILE_COUNT];
+    RawSaveFolder();
+};
+
+struct PartyMiiSummary {
+    int slotIndex;
+    bool occupied;
+    bool miidataNonZero;
+    char nameUtf8[40];
+    u8 jobId;
+    const char* jobName;
+    u32 activeExp;
+    u8 level;
+    u8 cfsdTailBytes[2];
+};
+
+struct MiitopiaSaveSummary {
+    bool valid;
+    bool regionWriteSupported;
+    SaveRegion detectedRegion;
+    char refusalReason[192];
+    char readOnlyNotice[160];
+
+    u32 gold;
+    u16 hpBananas;
+    u16 mpCandies;
+    u16 gameTickets;
+
+    bool goldAboveGameCap;
+    bool ticketsAboveGameCap;
+    bool bananasAboveGameCap;
+    bool candiesAboveGameCap;
+
+    PartyMiiSummary party[MIITOPIA_PARTY_SLOTS];
+    int occupiedPartyCount;
+
+    u64 fileSizes[MIITOPIA_FILE_COUNT];
+    u8 fileHeaders[MIITOPIA_FILE_COUNT][16];
+};
+
+void utf16leToUtf8(char* outUtf8, size_t maxOutBytes, const u8* inBytes, size_t maxCodeUnits);
+u16 readU16LE(const std::vector<u8>& buf, size_t offset);
+u32 readU32LE(const std::vector<u8>& buf, size_t offset);
+
+const char* getRegionCode(SaveRegion reg);
+const char* getSourceTag(SaveSourceType type);
+const char* getJobName(u8 jobId);
+int jobIdToExpIndex(u8 jobId);
+u8 expToLevel(u32 exp);
+
+void formatUintWithCommas(u32 val, char* out, size_t outSize);
+
+bool validateAndParseSave(const RawSaveFolder& raw,
+                          SaveRegion hintRegion,
+                          SaveSourceType sourceType,
+                          MiitopiaSaveSummary& out);
+
+std::string formatInspectReport(const SaveSourceInfo& src,
+                                const RawSaveFolder& raw,
+                                const MiitopiaSaveSummary& summary);

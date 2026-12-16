@@ -1,0 +1,384 @@
+#include "miitopia_save.h"
+#include "save_backend.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+static void writeU16LE(std::vector<u8>& buf, size_t off, u16 v) {
+    buf[off]     = (u8)(v & 0xFFu);
+    buf[off + 1] = (u8)((v >> 8) & 0xFFu);
+}
+
+static void writeU32LE(std::vector<u8>& buf, size_t off, u32 v) {
+    buf[off]     = (u8)(v & 0xFFu);
+    buf[off + 1] = (u8)((v >> 8) & 0xFFu);
+    buf[off + 2] = (u8)((v >> 16) & 0xFFu);
+    buf[off + 3] = (u8)((v >> 24) & 0xFFu);
+}
+
+static void writeAsciiAsUtf16LE(std::vector<u8>& buf, size_t off, const char* s, size_t maxChars) {
+    for (size_t i = 0; i < maxChars; i++) {
+        buf[off + i * 2] = 0;
+        buf[off + i * 2 + 1] = 0;
+    }
+    for (size_t i = 0; i < maxChars && s[i] != '\0'; i++) {
+        buf[off + i * 2] = (u8)s[i];
+        buf[off + i * 2 + 1] = 0;
+    }
+}
+
+static RawSaveFolder makeSyntheticSave(bool isJp, size_t heroSizeOverride = 0) {
+    RawSaveFolder raw;
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        raw.files[i].present = true;
+    }
+
+    // 0: common.sav
+    std::vector<u8> common(0x1000u, 0);
+    memcpy(common.data(), COMMON_MAGIC, 8);
+    writeU32LE(common, COMMON_OFF_GOLD, 123456u);
+    writeU16LE(common, COMMON_OFF_BANANAS, 42u);
+    writeU16LE(common, COMMON_OFF_CANDIES, 17u);
+    writeU16LE(common, COMMON_OFF_TICKETS, 88u);
+    raw.files[0].bytes = common;
+    raw.files[0].size  = common.size();
+
+    // 1: hero.sav
+    const u32 stride = isJp ? HERO_STRIDE_JP : HERO_STRIDE_WEST;
+    const size_t heroMin = isJp ? HERO_MIN_SIZE_JP : HERO_MIN_SIZE_WEST;
+    const size_t heroSz  = (heroSizeOverride > 0) ? heroSizeOverride : heroMin;
+    std::vector<u8> hero(heroSz, 0);
+    memcpy(hero.data(), HERO_MAGIC, 8);
+
+    auto setMii = [&](int slot, const char* name, const char* warCry, u8 jobId, u32 exp) {
+        u32 slotBase = 0x08u + (u32)slot * stride;
+        hero[slotBase + 0] = 0x03; // non-zero CFSD header byte
+        hero[slotBase + 0x5Eu] = 0xAB;
+        hero[slotBase + 0x5Fu] = 0xCD;
+        writeAsciiAsUtf16LE(hero, 0x70u + (u32)slot * stride, name, 10);
+
+        u32 warOff = (isJp ? 0x8Cu : 0x86u) + (u32)slot * stride;
+        writeAsciiAsUtf16LE(hero, warOff, warCry, isJp ? 10 : 26);
+
+        u32 jobOff = (isJp ? 0xA6u : 0xC6u) + (u32)slot * stride;
+        hero[jobOff] = jobId;
+
+        int expIdx = jobIdToExpIndex(jobId);
+        if (expIdx >= 0) {
+            u32 expBase = (isJp ? 0xB8u : 0xD8u) + (u32)slot * stride;
+            writeU32LE(hero, expBase + (u32)expIdx * 4u, exp);
+        }
+    };
+
+    setMii(0, "Kiyoshi",   "Let us go!", 0,    0u);       // Warrior Lv.1
+    setMii(1, "Aria",      "Fire!",      4,    9u);       // Pop Star (M) Lv.1
+    setMii(2, "Melody",    "Encore!",    5,    10u);      // Pop Star (F) Lv.2
+    setMii(3, "Vlad",      "Bite!",      6,    340u);     // Vampire Lv.5
+    setMii(4, "Sylph",     "Arrow!",     14,   2983350u); // Elf Lv.50
+    setMii(5, "Wanderer",  "Hi!",        0xFF, 0u);       // Traveler
+    // Slots 6..9 left empty (0x00 name, 0x00 miidata, 0x00 job)
+
+    raw.files[1].bytes = hero;
+    raw.files[1].size  = hero.size();
+
+    // 2: quest.sav
+    std::vector<u8> quest(0x5000u, 0);
+    memcpy(quest.data(), QUEST_MAGIC, 8);
+    raw.files[2].bytes = quest;
+    raw.files[2].size  = quest.size();
+
+    // 3..6: cottage.sav, event_flag, map_flag, stage_flag
+    for (int i = 3; i < MIITOPIA_FILE_COUNT; i++) {
+        std::vector<u8> dummy(256u, (u8)(i + 1));
+        raw.files[i].bytes = dummy;
+        raw.files[i].size  = dummy.size();
+    }
+
+    return raw;
+}
+
+static void mkdirRecursive(const std::string& path) {
+    std::string cur;
+    for (size_t i = 0; i < path.size(); i++) {
+        cur += path[i];
+        if (path[i] == '/' && cur.size() > 1) {
+            mkdir(cur.c_str(), 0777);
+        }
+    }
+    mkdir(path.c_str(), 0777);
+}
+
+static void rmRf(const std::string& path) {
+    std::string cmd = "rm -rf \"" + path + "\"";
+    int rc = system(cmd.c_str());
+    (void)rc;
+}
+
+static void writeFileBytes(const std::string& path, const std::vector<u8>& data) {
+    FILE* f = fopen(path.c_str(), "wb");
+    assert(f != nullptr);
+    if (!data.empty()) {
+        size_t w = fwrite(data.data(), 1, data.size(), f);
+        assert(w == data.size());
+    }
+    fclose(f);
+}
+
+static void writeSaveFolderToDisk(const std::string& dir, const RawSaveFolder& raw) {
+    mkdirRecursive(dir);
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (raw.files[i].present) {
+            writeFileBytes(dir + "/" + MIITOPIA_SAVE_FILES[i], raw.files[i].bytes);
+        }
+    }
+}
+
+static void testValidWestSaveAndParty() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    MiitopiaSaveSummary sum;
+    bool ok = validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum);
+    assert(ok);
+    assert(sum.valid);
+    assert(sum.detectedRegion == REGION_US);
+    assert(sum.regionWriteSupported == true);
+    assert(sum.gold == 123456u);
+    assert(sum.hpBananas == 42u);
+    assert(sum.mpCandies == 17u);
+    assert(sum.gameTickets == 88u);
+    assert(!sum.goldAboveGameCap);
+    assert(!sum.ticketsAboveGameCap);
+    assert(!sum.bananasAboveGameCap);
+    assert(!sum.candiesAboveGameCap);
+    assert(sum.occupiedPartyCount == 6);
+
+    assert(strcmp(sum.party[0].nameUtf8, "Kiyoshi") == 0);
+    assert(sum.party[0].jobId == 0 && sum.party[0].level == 1);
+    assert(strcmp(sum.party[0].jobName, "Warrior") == 0);
+
+    assert(strcmp(sum.party[1].nameUtf8, "Aria") == 0);
+    assert(sum.party[1].jobId == 4 && sum.party[1].level == 1);
+    assert(strcmp(sum.party[1].jobName, "Pop Star (M)") == 0);
+
+    assert(strcmp(sum.party[2].nameUtf8, "Melody") == 0);
+    assert(sum.party[2].jobId == 5 && sum.party[2].level == 2);
+    assert(strcmp(sum.party[2].jobName, "Pop Star (F)") == 0);
+
+    assert(strcmp(sum.party[3].nameUtf8, "Vlad") == 0);
+    assert(sum.party[3].jobId == 6 && sum.party[3].level == 5);
+    assert(strcmp(sum.party[3].jobName, "Vampire") == 0);
+
+    assert(strcmp(sum.party[4].nameUtf8, "Sylph") == 0);
+    assert(sum.party[4].jobId == 14 && sum.party[4].level == 50);
+    assert(strcmp(sum.party[4].jobName, "Elf") == 0);
+
+    assert(strcmp(sum.party[5].nameUtf8, "Wanderer") == 0);
+    assert(sum.party[5].jobId == 0xFF && sum.party[5].level == 0);
+    assert(strcmp(sum.party[5].jobName, "Traveler") == 0);
+
+    for (int s = 6; s < 10; s++) {
+        assert(!sum.party[s].occupied);
+    }
+
+    assert(expToLevel(0u) == 1);
+    assert(expToLevel(9u) == 1);
+    assert(expToLevel(10u) == 2);
+    assert(expToLevel(MIITOPIA_MAX_EXP) == 50);
+    printf("[PASS] testValidWestSaveAndParty\n");
+}
+
+static void testValidJpSaveReadOnly() {
+    RawSaveFolder raw = makeSyntheticSave(true);
+    MiitopiaSaveSummary sum;
+    bool ok = validateAndParseSave(raw, REGION_JP, SOURCE_CHECKPOINT, sum);
+    assert(ok);
+    assert(sum.valid);
+    assert(sum.detectedRegion == REGION_JP);
+    assert(sum.regionWriteSupported == false);
+    assert(strstr(sum.readOnlyNotice, "JP save detected") != nullptr);
+    assert(sum.occupiedPartyCount == 6);
+    assert(strcmp(sum.party[0].nameUtf8, "Kiyoshi") == 0);
+    assert(strcmp(sum.party[4].nameUtf8, "Sylph") == 0);
+    assert(sum.party[4].level == 50);
+    printf("[PASS] testValidJpSaveReadOnly\n");
+}
+
+static void testSevenFileCompletenessRefusal() {
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[6].present = false; // missing stage_flag
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+        assert(strstr(sum.refusalReason, "stage_flag") != nullptr);
+    }
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[3].present = false; // missing cottage.sav
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_EU, SOURCE_CHECKPOINT, sum));
+        assert(!sum.valid);
+        assert(strstr(sum.refusalReason, "cottage.sav") != nullptr);
+    }
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[0].bytes.clear();
+        raw.files[0].size = 0; // empty common.sav
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+        assert(strstr(sum.refusalReason, "common.sav") != nullptr);
+    }
+    printf("[PASS] testSevenFileCompletenessRefusal\n");
+}
+
+static void testMagicHeaderRefusal() {
+    for (int f = 0; f < 3; f++) {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[f].bytes[0] ^= 0x55u;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+    }
+    printf("[PASS] testMagicHeaderRefusal\n");
+}
+
+static void testWrongRegionRefusal() {
+    // 1. US hint with JP-sized hero.sav (0x22B8)
+    {
+        RawSaveFolder jpRaw = makeSyntheticSave(true);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(jpRaw, REGION_US, SOURCE_CHECKPOINT, sum));
+        assert(!sum.valid);
+    }
+    // 2. US hint with JP-layout data padded to >= 0x23F8
+    {
+        RawSaveFolder jpPadded = makeSyntheticSave(true, HERO_MIN_SIZE_WEST);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(jpPadded, REGION_US, SOURCE_CHECKPOINT, sum));
+        assert(!sum.valid);
+    }
+    // 3. JP hint with US/EU layout data
+    {
+        RawSaveFolder westRaw = makeSyntheticSave(false);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(westRaw, REGION_JP, SOURCE_CHECKPOINT, sum));
+        assert(!sum.valid);
+        assert(strstr(sum.refusalReason, "Region mismatch") != nullptr);
+    }
+    // 4. Unknown hint outside test folder must refuse
+    {
+        RawSaveFolder westRaw = makeSyntheticSave(false);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(westRaw, REGION_UNKNOWN, SOURCE_CHECKPOINT, sum));
+        assert(!sum.valid);
+    }
+    printf("[PASS] testWrongRegionRefusal\n");
+}
+
+static void testHighExistingBrionjvValues() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    writeU32LE(raw.files[0].bytes, COMMON_OFF_GOLD, 9999999u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_TICKETS, 9999u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_BANANAS, 1200u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_CANDIES, 1001u);
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_EU, SOURCE_SD_DIGITAL, sum));
+    assert(sum.gold == 9999999u);
+    assert(sum.gameTickets == 9999u);
+    assert(sum.hpBananas == 1200u);
+    assert(sum.mpCandies == 1001u);
+    assert(sum.goldAboveGameCap);
+    assert(sum.ticketsAboveGameCap);
+    assert(sum.bananasAboveGameCap);
+    assert(sum.candiesAboveGameCap);
+    printf("[PASS] testHighExistingBrionjvValues\n");
+}
+
+static void testCheckpointAndTestFolderDiscovery() {
+    char tmpl[] = "/tmp/mtse_test_XXXXXX";
+    char* rootPtr = mkdtemp(tmpl);
+    assert(rootPtr != nullptr);
+    std::string root(rootPtr);
+
+    std::string chkRoot = root + "/Checkpoint/saves";
+    RawSaveFolder westRaw = makeSyntheticSave(false);
+    RawSaveFolder jpRaw   = makeSyntheticSave(true);
+
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E Miitopia/20261201_old", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E Miitopia/20261215_editor_test", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01B4F Miitopia/eu_bak", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01788 \xE3\x83\x9F\xE3\x83\xBC\xE3\x83\x88\xE3\x83\x94\xE3\x82\xA2/jp_bak", jpRaw);
+
+    // Demo & Casting Call folders must be ignored!
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E Miitopia Demo/slot1", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E Miitopia Casting Call/slot1", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01788 \xE3\x83\x9F\xE3\x83\xBC\xE3\x83\x88\xE3\x83\x94\xE3\x82\xA2 \xE4\xBD\x93\xE9\xA8\x93\xE7\x89\x88/slot1", jpRaw);
+
+    std::vector<SaveSourceInfo> found;
+    discoverCheckpointSourcesAt(chkRoot.c_str(), found);
+    assert(found.size() == 4);
+
+    // Title folders sorted ascending, slots within each folder sorted descending
+    assert(found[0].hintRegion == REGION_JP);
+    assert(strcmp(found[0].subLabel, "jp_bak") == 0);
+    assert(found[1].hintRegion == REGION_US);
+    assert(strcmp(found[1].subLabel, "20261215_editor_test") == 0);
+    assert(found[2].hintRegion == REGION_US);
+    assert(strcmp(found[2].subLabel, "20261201_old") == 0);
+    assert(found[3].hintRegion == REGION_EU);
+    assert(strcmp(found[3].subLabel, "eu_bak") == 0);
+
+    // Load Checkpoint US save back from disk and verify
+    RawSaveFolder loaded;
+    assert(loadRawSaveFolder(found[1], loaded));
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(loaded, found[1].hintRegion, found[1].type, sum));
+    assert(sum.gold == 123456u);
+
+    // Test test_save discovery + autodetect
+    std::string testDir = root + "/mtse/test_save";
+    writeSaveFolderToDisk(testDir, westRaw);
+    std::vector<SaveSourceInfo> testFound;
+    discoverTestFolderAt(testDir.c_str(), testFound);
+    assert(testFound.size() == 1);
+    assert(testFound[0].type == SOURCE_TEST_FOLDER);
+
+    RawSaveFolder testLoaded;
+    assert(loadRawSaveFolder(testFound[0], testLoaded));
+    MiitopiaSaveSummary testSum;
+    assert(validateAndParseSave(testLoaded, testFound[0].hintRegion, testFound[0].type, testSum));
+    assert(testSum.detectedRegion == REGION_US_OR_EU);
+
+    // Test inspect report formatting and file output
+    std::string report = formatInspectReport(found[1], loaded, sum);
+    assert(report.find("common.sav") != std::string::npos);
+    assert(report.find("stage_flag") != std::string::npos);
+    assert(report.find("123,456 G") != std::string::npos);
+    assert(report.find("Kiyoshi") != std::string::npos);
+    assert(report.find("Slot 7 (slotBase=") != std::string::npos);
+
+    std::string logPath = root + "/inspect_log.txt";
+    assert(writeInspectLog(logPath.c_str(), report));
+
+    rmRf(root);
+    printf("[PASS] testCheckpointAndTestFolderDiscovery\n");
+}
+
+int main() {
+    testValidWestSaveAndParty();
+    testValidJpSaveReadOnly();
+    testSevenFileCompletenessRefusal();
+    testMagicHeaderRefusal();
+    testWrongRegionRefusal();
+    testHighExistingBrionjvValues();
+    testCheckpointAndTestFolderDiscovery();
+    printf("All Miitopia host unit tests passed!\n");
+    return 0;
+}
