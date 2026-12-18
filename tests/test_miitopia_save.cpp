@@ -789,6 +789,335 @@ static void testTransactionalRecoveryPendingTxAndTempFiles() {
     printf("[PASS] testTransactionalRecoveryPendingTxAndTempFiles\n");
 }
 
+static void testResourceEditSteppingCapsAndOverCap() {
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(raw.files[0].bytes, COMMON_OFF_GOLD, 200u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_TICKETS, 5u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_BANANAS, 10u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_CANDIES, 20u);
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    // Gold 3-tier stepping, floor at 0, ceiling at 999,999, Max, and Revert.
+    ResourceEditSession gold = initResourceEditSession(RES_GOLD, sum);
+    const ResourceMeta& gm = getResourceMeta(RES_GOLD);
+    assert(gold.originalValue == 200u && gold.stagedValue == 200u);
+    assert(!gold.originalAboveCap && !canConfirmResourceEdit(gold));
+    stepResourceEdit(gold, (int64_t)gm.stepSmall);
+    assert(gold.stagedValue == 300u && canConfirmResourceEdit(gold));
+    stepResourceEdit(gold, (int64_t)gm.stepMedium);
+    assert(gold.stagedValue == 1300u);
+    stepResourceEdit(gold, (int64_t)gm.stepLarge);
+    assert(gold.stagedValue == 11300u);
+    stepResourceEdit(gold, -50000);
+    assert(gold.stagedValue == 0u);
+    setResourceEditMax(gold);
+    assert(gold.stagedValue == MAX_GOLD);
+    stepResourceEdit(gold, (int64_t)gm.stepLarge);
+    assert(gold.stagedValue == MAX_GOLD);
+    revertResourceEdit(gold);
+    assert(gold.stagedValue == 200u && !canConfirmResourceEdit(gold));
+
+    // 3-digit resource stepping (Tickets, Bananas, Candies).
+    ResourceField threeDigit[3] = {RES_GAME_TICKETS, RES_HP_BANANAS, RES_MP_CANDIES};
+    for (int i = 0; i < 3; i++) {
+        ResourceEditSession ed = initResourceEditSession(threeDigit[i], sum);
+        const ResourceMeta& m = getResourceMeta(threeDigit[i]);
+        assert(m.maxValue == 999u && m.stepSmall == 1u && m.stepMedium == 10u && m.stepLarge == 100u);
+        u32 orig = ed.originalValue;
+        stepResourceEdit(ed, (int64_t)m.stepSmall);
+        assert(ed.stagedValue == orig + 1u);
+        stepResourceEdit(ed, (int64_t)m.stepMedium);
+        assert(ed.stagedValue == orig + 11u);
+        stepResourceEdit(ed, (int64_t)m.stepLarge);
+        assert(ed.stagedValue == orig + 111u);
+        setResourceEditMax(ed);
+        assert(ed.stagedValue == 999u);
+        stepResourceEdit(ed, 1);
+        assert(ed.stagedValue == 999u);
+        revertResourceEdit(ed);
+        assert(ed.stagedValue == orig && !canConfirmResourceEdit(ed));
+    }
+
+    // Over-cap pre-existing values display honestly, block confirm until adjusted,
+    // clamp into 0..cap on first step or X Max, and revert cleanly with Y.
+    writeU32LE(raw.files[0].bytes, COMMON_OFF_GOLD, 1500000u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_TICKETS, 5000u);
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+    ResourceEditSession overGold = initResourceEditSession(RES_GOLD, sum);
+    assert(overGold.originalAboveCap && overGold.stagedValue == 1500000u);
+    assert(!canConfirmResourceEdit(overGold));
+    stepResourceEdit(overGold, 100);
+    assert(overGold.stagedValue == MAX_GOLD && canConfirmResourceEdit(overGold));
+    revertResourceEdit(overGold);
+    assert(overGold.stagedValue == 1500000u && !canConfirmResourceEdit(overGold));
+    setResourceEditMax(overGold);
+    assert(overGold.stagedValue == MAX_GOLD && canConfirmResourceEdit(overGold));
+
+    ResourceEditSession overTix = initResourceEditSession(RES_GAME_TICKETS, sum);
+    assert(overTix.originalAboveCap && overTix.stagedValue == 5000u && !canConfirmResourceEdit(overTix));
+    stepResourceEdit(overTix, -1);
+    assert(overTix.stagedValue == MAX_GAME_TICKETS && canConfirmResourceEdit(overTix));
+
+    printf("[PASS] testResourceEditSteppingCapsAndOverCap\n");
+}
+
+static void testApplyResourceEditCommonOnlyBytePrecision() {
+    RawSaveFolder base = makeSyntheticSave(false, 0, 3u);
+    struct Case {
+        ResourceField field;
+        u32 newVal;
+        u32 offset;
+        u8 width;
+    };
+    const Case cases[4] = {
+        {RES_GOLD,         654321u, COMMON_OFF_GOLD,    4u},
+        {RES_GAME_TICKETS,    777u, COMMON_OFF_TICKETS, 2u},
+        {RES_HP_BANANAS,      321u, COMMON_OFF_BANANAS, 2u},
+        {RES_MP_CANDIES,      123u, COMMON_OFF_CANDIES, 2u}
+    };
+
+    for (int c = 0; c < 4; c++) {
+        RawSaveFolder patched;
+        std::string err;
+        assert(applyResourceEditToRaw(base, cases[c].field, cases[c].newVal, patched, err));
+
+        // Files 1..6 must be 100% byte-identical.
+        for (int f = 1; f < MIITOPIA_FILE_COUNT; f++) {
+            assert(patched.files[f].bytes == base.files[f].bytes);
+        }
+        // common.sav must differ ONLY within [offset, offset + width).
+        assert(patched.files[0].bytes.size() == base.files[0].bytes.size());
+        for (size_t b = 0; b < base.files[0].bytes.size(); b++) {
+            if (b >= cases[c].offset && b < cases[c].offset + cases[c].width) {
+                continue;
+            }
+            assert(patched.files[0].bytes[b] == base.files[0].bytes[b]);
+        }
+
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(patched, REGION_US, SOURCE_CHECKPOINT, sum));
+        if (cases[c].field == RES_GOLD) assert(sum.gold == cases[c].newVal);
+        if (cases[c].field == RES_GAME_TICKETS) assert(sum.gameTickets == cases[c].newVal);
+        if (cases[c].field == RES_HP_BANANAS) assert(sum.hpBananas == cases[c].newVal);
+        if (cases[c].field == RES_MP_CANDIES) assert(sum.mpCandies == cases[c].newVal);
+    }
+
+    // Over-cap writes must be rejected cleanly.
+    RawSaveFolder rejected;
+    std::string err;
+    assert(!applyResourceEditToRaw(base, RES_GOLD, MAX_GOLD + 1u, rejected, err));
+    assert(!applyResourceEditToRaw(base, RES_GAME_TICKETS, MAX_GAME_TICKETS + 1u, rejected, err));
+    assert(!applyResourceEditToRaw(base, RES_HP_BANANAS, MAX_HP_BANANAS + 1u, rejected, err));
+    assert(!applyResourceEditToRaw(base, RES_MP_CANDIES, MAX_MP_CANDIES + 1u, rejected, err));
+
+    printf("[PASS] testApplyResourceEditCommonOnlyBytePrecision\n");
+}
+
+static void testCommitSingleResourceEditEndToEndAndSessionBackup() {
+    std::string root = "/tmp/mtse_test_m3_commit_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/chk_us";
+
+    RawSaveFolder origRaw = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(origRaw.files[0].bytes, COMMON_OFF_GOLD, 200u);
+    writeU16LE(origRaw.files[0].bytes, COMMON_OFF_TICKETS, 2u);
+    writeU16LE(origRaw.files[0].bytes, COMMON_OFF_BANANAS, 3u);
+    writeU16LE(origRaw.files[0].bytes, COMMON_OFF_CANDIES, 4u);
+    writeSaveFolderToDisk(saveDir, origRaw);
+
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                        "Checkpoint (US)", "m3_slot", saveDir);
+    std::vector<SaveSourceInfo> sources;
+    sources.push_back(src);
+
+    RawSaveFolder curRaw;
+    MiitopiaSaveSummary curSum;
+    assert(loadRawSaveFromDir(saveDir.c_str(), curRaw));
+    assert(validateAndParseSave(curRaw, REGION_US, SOURCE_CHECKPOINT, curSum));
+
+    bool sessionBackedUp = false;
+    std::string sessionBackupDir;
+    bool createdNew = false;
+    std::string folderName;
+
+    // Edit 1 (Gold): creates INITIAL backup, writes only common.sav, verifies 7/7 SHA-256.
+    TxResult tx1 = commitSingleResourceEdit(paths, src, curRaw, curSum, RES_GOLD, 88800u,
+                                            sessionBackedUp, sessionBackupDir,
+                                            createdNew, folderName);
+    assert(tx1.ok && tx1.verifiedCount == 7 && !tx1.journalLeftBehind);
+    assert(sessionBackedUp && createdNew && !folderName.empty());
+
+    std::string key = makeSourceKey(src, REGION_US);
+    assert(countBackupsForSource(paths, key) == 1);
+    BackupRecord initialBak;
+    assert(loadBackupManifest(sessionBackupDir, initialBak));
+    assert(initialBak.isInitial && initialBak.complete);
+
+    // Reload and perform edits 2..4 in same session: must reuse session backup.
+    assert(loadRawSaveFromDir(saveDir.c_str(), curRaw));
+    assert(validateAndParseSave(curRaw, REGION_US, SOURCE_CHECKPOINT, curSum));
+    TxResult tx2 = commitSingleResourceEdit(paths, src, curRaw, curSum, RES_GAME_TICKETS, 456u,
+                                            sessionBackedUp, sessionBackupDir,
+                                            createdNew, folderName);
+    assert(tx2.ok && !createdNew);
+
+    assert(loadRawSaveFromDir(saveDir.c_str(), curRaw));
+    assert(validateAndParseSave(curRaw, REGION_US, SOURCE_CHECKPOINT, curSum));
+    TxResult tx3 = commitSingleResourceEdit(paths, src, curRaw, curSum, RES_HP_BANANAS, 123u,
+                                            sessionBackedUp, sessionBackupDir,
+                                            createdNew, folderName);
+    assert(tx3.ok && !createdNew);
+
+    assert(loadRawSaveFromDir(saveDir.c_str(), curRaw));
+    assert(validateAndParseSave(curRaw, REGION_US, SOURCE_CHECKPOINT, curSum));
+    TxResult tx4 = commitSingleResourceEdit(paths, src, curRaw, curSum, RES_MP_CANDIES, 321u,
+                                            sessionBackedUp, sessionBackupDir,
+                                            createdNew, folderName);
+    assert(tx4.ok && !createdNew);
+
+    assert(countBackupsForSource(paths, key) == 1);
+
+    // Confirm all 4 edited values landed and files 1..6 remain byte-identical.
+    assert(loadRawSaveFromDir(saveDir.c_str(), curRaw));
+    assert(validateAndParseSave(curRaw, REGION_US, SOURCE_CHECKPOINT, curSum));
+    assert(curSum.gold == 88800u && curSum.gameTickets == 456u &&
+           curSum.hpBananas == 123u && curSum.mpCandies == 321u);
+    for (int f = 1; f < MIITOPIA_FILE_COUNT; f++) {
+        assert(curRaw.files[f].bytes == origRaw.files[f].bytes);
+    }
+
+    // No pending_tx.txt or temp files left behind.
+    PendingTransaction ptx;
+    assert(!inspectPendingTransaction(paths, sources, ptx));
+
+    // Restore from the auto-created INITIAL backup returns all 7 files byte-identical to origRaw.
+    TxResult rest = restoreFromBackup(paths, src, REGION_US, initialBak);
+    assert(rest.ok && rest.verifiedCount == 7);
+    RawSaveFolder restored;
+    assert(loadRawSaveFromDir(saveDir.c_str(), restored));
+    assert(foldersByteEqual(restored, origRaw));
+
+    rmRf(root);
+    printf("[PASS] testCommitSingleResourceEditEndToEndAndSessionBackup\n");
+}
+
+static void testCancelAndReadOnlyJpRefusalZeroSideEffects() {
+    std::string root = "/tmp/mtse_test_m3_cancel_jp_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+
+    // Western cancel simulation: stage edit, revert/cancel, confirm 0 backups and byte-identical save.
+    std::string usDir = root + "/us";
+    RawSaveFolder usRaw = makeSyntheticSave(false, 0, 3u);
+    writeSaveFolderToDisk(usDir, usRaw);
+    MiitopiaSaveSummary usSum;
+    assert(validateAndParseSave(usRaw, REGION_US, SOURCE_CHECKPOINT, usSum));
+
+    ResourceEditSession ed = initResourceEditSession(RES_GOLD, usSum);
+    stepResourceEdit(ed, 10000);
+    assert(canConfirmResourceEdit(ed));
+    revertResourceEdit(ed);
+    assert(!canConfirmResourceEdit(ed));
+
+    struct stat st;
+    assert(stat(paths.backupsDir.c_str(), &st) != 0);
+    assert(stat(paths.pendingTxPath.c_str(), &st) != 0);
+    RawSaveFolder afterCancel;
+    assert(loadRawSaveFromDir(usDir.c_str(), afterCancel));
+    assert(foldersByteEqual(afterCancel, usRaw));
+
+    // JP save refusal: commitSingleResourceEdit refuses without creating any backup or touching files.
+    std::string jpDir = root + "/jp";
+    RawSaveFolder jpRaw = makeSyntheticSave(true, 0, 3u);
+    writeSaveFolderToDisk(jpDir, jpRaw);
+    SaveSourceInfo jpSrc = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP, "Checkpoint (JP)", "j1", jpDir);
+    MiitopiaSaveSummary jpSum;
+    assert(validateAndParseSave(jpRaw, REGION_JP, SOURCE_CHECKPOINT, jpSum));
+    assert(!jpSum.regionWriteSupported);
+
+    bool sessionBackedUp = false;
+    std::string sessionBackupDir;
+    bool createdNew = false;
+    std::string folderName;
+    TxResult jpTx = commitSingleResourceEdit(paths, jpSrc, jpRaw, jpSum, RES_GOLD, 50000u,
+                                             sessionBackedUp, sessionBackupDir,
+                                             createdNew, folderName);
+    assert(!jpTx.ok && !createdNew && !sessionBackedUp);
+    assert(stat(paths.backupsDir.c_str(), &st) != 0);
+    assert(stat(paths.pendingTxPath.c_str(), &st) != 0);
+    RawSaveFolder jpAfter;
+    assert(loadRawSaveFromDir(jpDir.c_str(), jpAfter));
+    assert(foldersByteEqual(jpAfter, jpRaw));
+
+    rmRf(root);
+    printf("[PASS] testCancelAndReadOnlyJpRefusalZeroSideEffects\n");
+}
+
+static void testEarlyGameLayoutResourceEditRoundTrip() {
+    std::string root = "/tmp/mtse_test_m3_realsize_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+
+    u32 partyCounts[2] = {1u, 3u};
+    for (int idx = 0; idx < 2; idx++) {
+        std::string saveDir = root + "/slot_" + std::to_string(partyCounts[idx]);
+        RawSaveFolder raw = makeSyntheticSave(false, 0, partyCounts[idx]);
+        // Pad to real US retail 3DS save sizes verified on hardware.
+        raw.files[0].bytes.resize(11880u, 0);
+        raw.files[0].size = 11880u;
+        raw.files[1].bytes.resize(9216u, 0);
+        raw.files[1].size = 9216u;
+        raw.files[2].bytes.resize(20000u, 0);
+        raw.files[2].size = 20000u;
+        raw.files[3].bytes.resize(82808u, 0);
+        raw.files[3].size = 82808u;
+
+        // Resize flag files with valid entry count + IEEE CRC32.
+        const u32 flagCounts[3] = {415u, 939u, 397u};
+        for (int f = 0; f < 3; f++) {
+            size_t sz = 8u + (size_t)flagCounts[f] * 4u;
+            std::vector<u8>& fb = raw.files[4 + f].bytes;
+            fb.assign(sz, 0);
+            writeU32LE(fb, 4, flagCounts[f]);
+            u32 crc = computeCrc32(fb.data() + 8, fb.size() - 8);
+            writeU32LE(fb, 0, crc);
+            raw.files[4 + f].size = sz;
+        }
+
+        writeSaveFolderToDisk(saveDir, raw);
+        SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                            "Checkpoint (US)", "early", saveDir);
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+        assert(sum.declaredPartyCount == partyCounts[idx]);
+
+        bool sessionBackedUp = false;
+        std::string sessionBackupDir;
+        bool createdNew = false;
+        std::string folderName;
+        TxResult tx = commitSingleResourceEdit(paths, src, raw, sum, RES_GOLD, 999999u,
+                                               sessionBackedUp, sessionBackupDir,
+                                               createdNew, folderName);
+        assert(tx.ok && tx.verifiedCount == 7);
+
+        RawSaveFolder after;
+        MiitopiaSaveSummary afterSum;
+        assert(loadRawSaveFromDir(saveDir.c_str(), after));
+        assert(validateAndParseSave(after, REGION_US, SOURCE_CHECKPOINT, afterSum));
+        assert(afterSum.gold == 999999u);
+        assert(afterSum.declaredPartyCount == partyCounts[idx]);
+        assert(after.files[0].bytes.size() == 11880u);
+        for (int f = 1; f < MIITOPIA_FILE_COUNT; f++) {
+            assert(after.files[f].bytes == raw.files[f].bytes);
+        }
+    }
+
+    rmRf(root);
+    printf("[PASS] testEarlyGameLayoutResourceEditRoundTrip\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -804,6 +1133,11 @@ int main() {
     testBackupBrowserRegionFilterAndOrdering();
     testVerifiedRestoreAndCancelByteIdentity();
     testTransactionalRecoveryPendingTxAndTempFiles();
+    testResourceEditSteppingCapsAndOverCap();
+    testApplyResourceEditCommonOnlyBytePrecision();
+    testCommitSingleResourceEditEndToEndAndSessionBackup();
+    testCancelAndReadOnlyJpRefusalZeroSideEffects();
+    testEarlyGameLayoutResourceEditRoundTrip();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

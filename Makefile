@@ -29,7 +29,7 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>dev
 endif
 
 APP_TITLE	:=	Miitopia Save Editor
-APP_DESCRIPTION	:=	On-device 3DS save editor (M2 Backup & Restore)
+APP_DESCRIPTION	:=	On-device 3DS save editor (M3 Resources)
 APP_AUTHOR	:=	KiyoshiTheKidd
 ICON		:=	icon.png
 

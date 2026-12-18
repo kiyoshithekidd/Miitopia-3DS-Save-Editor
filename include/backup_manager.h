@@ -105,7 +105,19 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
                                        const RawSaveFolder& currentTargetRaw,
                                        const RawSaveFolder& newRaw,
                                        const std::string& verifiedBackupDir,
-                                       const char* operationName);
+                                       const char* operationName,
+                                       int singleFileIndex = -1);
+
+TxResult commitSingleResourceEdit(const MtseStoragePaths& paths,
+                                  const SaveSourceInfo& target,
+                                  const RawSaveFolder& currentRaw,
+                                  const MiitopiaSaveSummary& currentSummary,
+                                  ResourceField field,
+                                  u32 newValue,
+                                  bool& inOutSessionBackedUp,
+                                  std::string& inOutSessionBackupDir,
+                                  bool& outCreatedNewBackup,
+                                  std::string& outBackupFolderName);
 
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,

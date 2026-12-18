@@ -516,12 +516,20 @@ static void rollbackAtomicDirSwap(const std::string& dir, const bool hadOrig[MII
 bool writeRawSaveToDirAtomic(const char* dirPath,
                              const RawSaveFolder& newRaw,
                              const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
-                             std::string& outError) {
+                             std::string& outError,
+                             int singleFileIndex) {
     outError.clear();
+    if (singleFileIndex < -1 || singleFileIndex >= MIITOPIA_FILE_COUNT) {
+        outError = "Invalid single file index.";
+        return false;
+    }
     if (!dirPath || !isDirectoryPath(dirPath)) {
         outError = "Target directory does not exist.";
         return false;
     }
+
+    int startIdx = (singleFileIndex >= 0) ? singleFileIndex : 0;
+    int endIdx = (singleFileIndex >= 0) ? singleFileIndex : (MIITOPIA_FILE_COUNT - 1);
 
     std::string dir(dirPath);
     for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
@@ -538,8 +546,8 @@ bool writeRawSaveToDirAtomic(const char* dirPath,
         }
     }
 
-    // Phase 1: Stage and verify all 7 temp files without touching originals.
-    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+    // Phase 1: Stage and verify temp file(s) without touching originals.
+    for (int i = startIdx; i <= endIdx; i++) {
         std::string tmpPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
         if (!writeWholeFileAndVerifySha256(tmpPath, newRaw.files[i].bytes, expectedPostSha256[i])) {
             cleanupMtseTempFilesInDir(dir, true, false);
@@ -548,7 +556,7 @@ bool writeRawSaveToDirAtomic(const char* dirPath,
         }
     }
 
-    // Phase 2: Move originals to .mtse.prev and rename verified .mtse.tmp files into place.
+    // Phase 2: Move target original(s) to .mtse.prev and rename verified .mtse.tmp file(s) into place.
     bool hadOrig[MIITOPIA_FILE_COUNT];
     bool swapped[MIITOPIA_FILE_COUNT];
     for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
@@ -556,7 +564,7 @@ bool writeRawSaveToDirAtomic(const char* dirPath,
         swapped[i] = false;
     }
 
-    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+    for (int i = startIdx; i <= endIdx; i++) {
         std::string origPath = dir + "/" + MIITOPIA_SAVE_FILES[i];
         std::string tmpPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
         std::string prevPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.prev");
@@ -614,9 +622,15 @@ bool writeRawSaveToDirAtomic(const char* dirPath,
 bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
                                      const RawSaveFolder& newRaw,
                                      const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
-                                     std::string& outError) {
+                                     std::string& outError,
+                                     int singleFileIndex) {
+    if (singleFileIndex < -1 || singleFileIndex >= MIITOPIA_FILE_COUNT) {
+        outError = "Invalid single file index.";
+        return false;
+    }
     if (target.type == SOURCE_CHECKPOINT || target.type == SOURCE_TEST_FOLDER) {
-        return writeRawSaveToDirAtomic(target.sdDirPath, newRaw, expectedPostSha256, outError);
+        return writeRawSaveToDirAtomic(target.sdDirPath, newRaw, expectedPostSha256,
+                                       outError, singleFileIndex);
     }
 
 #ifdef HOST_TEST
@@ -626,6 +640,9 @@ bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
     return false;
 #else
     outError.clear();
+    int startIdx = (singleFileIndex >= 0) ? singleFileIndex : 0;
+    int endIdx = (singleFileIndex >= 0) ? singleFileIndex : (MIITOPIA_FILE_COUNT - 1);
+
     for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
         if (!newRaw.files[i].present || !isValidSha256Hex(expectedPostSha256[i])) {
             outError = std::string("Missing source data or hash for ") + MIITOPIA_SAVE_FILES[i];
@@ -648,8 +665,8 @@ bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
         return false;
     }
 
-    // Write all 7 files first; only commit if every file write succeeds.
-    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+    // Write selected file(s) first; only commit if every write succeeds.
+    for (int i = startIdx; i <= endIdx; i++) {
         char relPath[64];
         snprintf(relPath, sizeof(relPath), "/%s", MIITOPIA_SAVE_FILES[i]);
 

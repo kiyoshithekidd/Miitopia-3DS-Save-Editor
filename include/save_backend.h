@@ -39,9 +39,11 @@ void cleanupMtseTempFilesInDir(const std::string& dirPath, bool removeTmp, bool 
 bool writeRawSaveToDirAtomic(const char* dirPath,
                              const RawSaveFolder& newRaw,
                              const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
-                             std::string& outError);
+                             std::string& outError,
+                             int singleFileIndex = -1);
 
 bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
                                      const RawSaveFolder& newRaw,
                                      const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
-                                     std::string& outError);
+                                     std::string& outError,
+                                     int singleFileIndex = -1);
