@@ -137,3 +137,43 @@ bool validateAndParseSave(const RawSaveFolder& raw,
 std::string formatInspectReport(const SaveSourceInfo& src,
                                 const RawSaveFolder& raw,
                                 const MiitopiaSaveSummary& summary);
+
+enum ResourceField {
+    RES_GOLD = 0,
+    RES_GAME_TICKETS,
+    RES_HP_BANANAS,
+    RES_MP_CANDIES
+};
+
+struct ResourceMeta {
+    ResourceField field;
+    const char* name;
+    const char* unitSuffix;
+    u32 offset;
+    u8 byteWidth;
+    u32 maxValue;
+    u32 stepSmall;
+    u32 stepMedium;
+    u32 stepLarge;
+};
+
+struct ResourceEditSession {
+    ResourceField field;
+    u32 originalValue;
+    u32 stagedValue;
+    bool originalAboveCap;
+    bool modified;
+};
+
+const ResourceMeta& getResourceMeta(ResourceField field);
+ResourceEditSession initResourceEditSession(ResourceField field, const MiitopiaSaveSummary& summary);
+void stepResourceEdit(ResourceEditSession& edit, int64_t delta);
+void setResourceEditMax(ResourceEditSession& edit);
+void revertResourceEdit(ResourceEditSession& edit);
+bool canConfirmResourceEdit(const ResourceEditSession& edit);
+void formatResourceValue(ResourceField field, u32 value, char* out, size_t outSize);
+bool applyResourceEditToRaw(const RawSaveFolder& srcRaw,
+                            ResourceField field,
+                            u32 newValue,
+                            RawSaveFolder& outNewRaw,
+                            std::string& outError);

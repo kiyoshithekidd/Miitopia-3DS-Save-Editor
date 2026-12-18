@@ -593,7 +593,8 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
                                        const RawSaveFolder& currentTargetRaw,
                                        const RawSaveFolder& newRaw,
                                        const std::string& verifiedBackupDir,
-                                       const char* operationName) {
+                                       const char* operationName,
+                                       int singleFileIndex) {
     TxResult res;
 
     // Gate 1: validate the payload before creating any journal or touching target.
@@ -618,7 +619,7 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
     if (!loadBackupManifest(verifiedBackupDir, backupRec) ||
         !verifyBackupFolder(backupRec, verifiedBackupRaw, backupErr)) {
         snprintf(res.message, sizeof(res.message),
-                 "Aborted: backup verification failed (%s).",
+                 "Aborted: backup verification failed (%.120s).",
                  backupErr.empty() ? "invalid manifest" : backupErr.c_str());
         return res;
     }
@@ -636,12 +637,12 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
         return res;
     }
 
-    // Gate 4: perform atomic directory swap (SD) or un-committed-until-all-7 live archive write.
+    // Gate 4: perform atomic directory swap (SD) or un-committed live archive write.
     std::string writeErr;
-    if (!writeRawSaveFolderTransactional(target, newRaw, postSha, writeErr)) {
+    if (!writeRawSaveFolderTransactional(target, newRaw, postSha, writeErr, singleFileIndex)) {
         res.journalLeftBehind = true;
         snprintf(res.message, sizeof(res.message),
-                 "Write failed: %s. Recovery journal kept.", writeErr.c_str());
+                 "Write failed: %.120s. Recovery journal kept.", writeErr.c_str());
         return res;
     }
 
@@ -689,8 +690,60 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
 
     res.ok = true;
     snprintf(res.message, sizeof(res.message),
-             "%s verified (7/7 SHA-256 match).", operationName ? operationName : "Write");
+             "%.40s verified (7/7 SHA-256 match).", operationName ? operationName : "Write");
     return res;
+}
+
+TxResult commitSingleResourceEdit(const MtseStoragePaths& paths,
+                                  const SaveSourceInfo& target,
+                                  const RawSaveFolder& currentRaw,
+                                  const MiitopiaSaveSummary& currentSummary,
+                                  ResourceField field,
+                                  u32 newValue,
+                                  bool& inOutSessionBackedUp,
+                                  std::string& inOutSessionBackupDir,
+                                  bool& outCreatedNewBackup,
+                                  std::string& outBackupFolderName) {
+    TxResult res;
+    outCreatedNewBackup = false;
+    outBackupFolderName.clear();
+
+    if (!currentSummary.valid) {
+        snprintf(res.message, sizeof(res.message), "Aborted: current save is not valid.");
+        return res;
+    }
+    if (!currentSummary.regionWriteSupported) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: %s saves are read-only in v1.",
+                 getRegionCode(currentSummary.detectedRegion));
+        return res;
+    }
+
+    RawSaveFolder newRaw;
+    std::string patchErr;
+    if (!applyResourceEditToRaw(currentRaw, field, newValue, newRaw, patchErr)) {
+        snprintf(res.message, sizeof(res.message), "Aborted: %.140s", patchErr.c_str());
+        return res;
+    }
+
+    bool hadSessionBackup = inOutSessionBackedUp && !inOutSessionBackupDir.empty();
+    std::string prevDir = inOutSessionBackupDir;
+    BackupRecord bakRec;
+    std::string bakErr;
+    if (!ensureSessionBackup(paths, target, currentRaw, currentSummary,
+                             inOutSessionBackedUp, inOutSessionBackupDir,
+                             bakRec, bakErr)) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: backup failed (%.120s).", bakErr.c_str());
+        return res;
+    }
+
+    outCreatedNewBackup = (!hadSessionBackup || prevDir != bakRec.fullPath);
+    outBackupFolderName = bakRec.folderName;
+
+    // Resource edits write only common.sav (index 0) while still verifying all 7/7 SHA-256 hashes.
+    return executeTransactionalSaveWrite(paths, target, currentRaw, newRaw,
+                                         inOutSessionBackupDir, "EDIT", 0);
 }
 
 TxResult restoreFromBackup(const MtseStoragePaths& paths,

@@ -619,3 +619,106 @@ std::string formatInspectReport(const SaveSourceInfo& src,
 
     return out;
 }
+
+static const ResourceMeta RESOURCE_TABLE[4] = {
+    {RES_GOLD,         "Gold",         " G", COMMON_OFF_GOLD,    4u, MAX_GOLD,         100u, 1000u, 10000u},
+    {RES_GAME_TICKETS, "Game Tickets", "",   COMMON_OFF_TICKETS, 2u, MAX_GAME_TICKETS,   1u,   10u,   100u},
+    {RES_HP_BANANAS,   "HP Bananas",   "",   COMMON_OFF_BANANAS, 2u, MAX_HP_BANANAS,     1u,   10u,   100u},
+    {RES_MP_CANDIES,   "MP Candies",   "",   COMMON_OFF_CANDIES, 2u, MAX_MP_CANDIES,     1u,   10u,   100u}
+};
+
+const ResourceMeta& getResourceMeta(ResourceField field) {
+    int idx = (int)field;
+    if (idx < 0 || idx >= 4) idx = 0;
+    return RESOURCE_TABLE[idx];
+}
+
+ResourceEditSession initResourceEditSession(ResourceField field, const MiitopiaSaveSummary& summary) {
+    const ResourceMeta& meta = getResourceMeta(field);
+    u32 val = 0;
+    switch (meta.field) {
+        case RES_GOLD:         val = summary.gold; break;
+        case RES_GAME_TICKETS: val = (u32)summary.gameTickets; break;
+        case RES_HP_BANANAS:   val = (u32)summary.hpBananas; break;
+        case RES_MP_CANDIES:   val = (u32)summary.mpCandies; break;
+    }
+
+    ResourceEditSession edit;
+    edit.field = meta.field;
+    edit.originalValue = val;
+    edit.stagedValue = val;
+    edit.originalAboveCap = (val > meta.maxValue);
+    edit.modified = false;
+    return edit;
+}
+
+void stepResourceEdit(ResourceEditSession& edit, int64_t delta) {
+    const ResourceMeta& meta = getResourceMeta(edit.field);
+    int64_t candidate = (int64_t)edit.stagedValue + delta;
+    if (candidate < 0) candidate = 0;
+    if (candidate > (int64_t)meta.maxValue) candidate = (int64_t)meta.maxValue;
+    edit.stagedValue = (u32)candidate;
+    edit.modified = (edit.stagedValue != edit.originalValue);
+}
+
+void setResourceEditMax(ResourceEditSession& edit) {
+    const ResourceMeta& meta = getResourceMeta(edit.field);
+    edit.stagedValue = meta.maxValue;
+    edit.modified = (edit.stagedValue != edit.originalValue);
+}
+
+void revertResourceEdit(ResourceEditSession& edit) {
+    edit.stagedValue = edit.originalValue;
+    edit.modified = false;
+}
+
+bool canConfirmResourceEdit(const ResourceEditSession& edit) {
+    const ResourceMeta& meta = getResourceMeta(edit.field);
+    return edit.modified &&
+           (edit.stagedValue != edit.originalValue) &&
+           (edit.stagedValue <= meta.maxValue);
+}
+
+void formatResourceValue(ResourceField field, u32 value, char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    const ResourceMeta& meta = getResourceMeta(field);
+    char numBuf[32];
+    formatUintWithCommas(value, numBuf, sizeof(numBuf));
+    snprintf(out, outSize, "%s%s", numBuf, meta.unitSuffix);
+}
+
+bool applyResourceEditToRaw(const RawSaveFolder& srcRaw,
+                            ResourceField field,
+                            u32 newValue,
+                            RawSaveFolder& outNewRaw,
+                            std::string& outError) {
+    outError.clear();
+    const ResourceMeta& meta = getResourceMeta(field);
+    if (newValue > meta.maxValue) {
+        outError = "Value exceeds verified game maximum.";
+        return false;
+    }
+
+    const RawSaveFile& common = srcRaw.files[0];
+    if (!common.present || common.bytes.size() < COMMON_MIN_SIZE ||
+        meta.offset + meta.byteWidth > common.bytes.size()) {
+        outError = "common.sav is missing or too small for resource edit.";
+        return false;
+    }
+
+    outNewRaw = srcRaw;
+    std::vector<u8>& dst = outNewRaw.files[0].bytes;
+    if (meta.byteWidth == 4u) {
+        dst[meta.offset + 0] = (u8)(newValue & 0xFFu);
+        dst[meta.offset + 1] = (u8)((newValue >> 8) & 0xFFu);
+        dst[meta.offset + 2] = (u8)((newValue >> 16) & 0xFFu);
+        dst[meta.offset + 3] = (u8)((newValue >> 24) & 0xFFu);
+    } else if (meta.byteWidth == 2u) {
+        dst[meta.offset + 0] = (u8)(newValue & 0xFFu);
+        dst[meta.offset + 1] = (u8)((newValue >> 8) & 0xFFu);
+    } else {
+        outError = "Unsupported resource byte width.";
+        return false;
+    }
+    return true;
+}

@@ -8,6 +8,9 @@
 #include <vector>
 
 static const int SUMMARY_ROW_COUNT = 12;
+static const u32 STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN | KEY_L | KEY_R;
+static const int REPEAT_DELAY_FRAMES = 20;
+static const int REPEAT_INTERVAL_FRAMES = 4;
 
 enum MenuState {
     STATE_SOURCE_PICKER = 0,
@@ -16,6 +19,8 @@ enum MenuState {
     STATE_FILE_DETAILS,
     STATE_BACKUP_BROWSER,
     STATE_CONFIRM_RESTORE,
+    STATE_EDIT_RESOURCE,
+    STATE_CONFIRM_EDIT,
     STATE_RECOVERY,
     STATE_REFUSED
 };
@@ -26,11 +31,45 @@ static bool canClearPendingTx(const PendingTransaction& tx) {
             tx.diagnosis == RECOVERY_ORPHAN_TEMP_FILES);
 }
 
+static ResourceField summaryRowToResourceField(int rowIndex) {
+    switch (rowIndex) {
+        case 2:  return RES_GOLD;
+        case 3:  return RES_GAME_TICKETS;
+        case 4:  return RES_HP_BANANAS;
+        case 5:  return RES_MP_CANDIES;
+        default: return RES_GOLD;
+    }
+}
+
 static int buildTouchButtons(MenuState state,
                              bool hasMultipleSources,
                              bool hasRawAttempt,
                              const PendingTransaction& pendingTx,
                              TouchButton outBtns[5]) {
+    if (state == STATE_EDIT_RESOURCE) {
+        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DLEFT,  "-Step",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DRIGHT, "+Step",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_X,      "Max",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_A,      "Review",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,      "Cancel",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 5;
+    }
+
+    if (state == STATE_CONFIRM_EDIT) {
+        outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Save",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[2] = {232.0f, 186.0f, 76.0f,  36.0f, KEY_START, "Exit",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        return 3;
+    }
+
     if (state == STATE_RECOVERY) {
         int count = 0;
         if (pendingTx.backupValid) {
@@ -174,11 +213,24 @@ int main(int argc, char** argv) {
     bool hasRawAttempt = false;
     char statusToast[96] = "";
 
+    ResourceEditSession editSession = initResourceEditSession(RES_GOLD, summary);
+    bool sessionBackedUp = false;
+    std::string sessionBackupDir;
+    std::string sessionBackupFolderName;
+    u32 repeatKeyMask = 0;
+    int repeatHoldFrames = 0;
+
     MenuState state = STATE_REFUSED;
     int cursorIndex = 0;
     int scrollOffset = 0;
     int summaryReturnCursor = 0;
     int backupReturnCursor = 0;
+
+    auto resetSessionBackup = [&]() {
+        sessionBackedUp = false;
+        sessionBackupDir.clear();
+        sessionBackupFolderName.clear();
+    };
 
     auto refreshBackupLists = [&]() {
         compatibleBackups.clear();
@@ -202,6 +254,9 @@ int main(int argc, char** argv) {
         statusToast[0] = '\0';
         cursorIndex = 0;
         scrollOffset = 0;
+        repeatKeyMask = 0;
+        repeatHoldFrames = 0;
+        resetSessionBackup();
 
         if (inspectPendingTransaction(storagePaths, sources, pendingTx)) {
             state = STATE_RECOVERY;
@@ -232,6 +287,7 @@ int main(int argc, char** argv) {
     while (aptMainLoop()) {
         hidScanInput();
         u32 kDown = hidKeysDown();
+        u32 kHeld = hidKeysHeld();
 
         if (kDown & KEY_TOUCH) {
             touchPosition touch;
@@ -281,6 +337,7 @@ int main(int argc, char** argv) {
             adjustListNav(kDown, (int)sources.size(), cursorIndex, scrollOffset);
             if ((kDown & KEY_A) && !sources.empty()) {
                 selectedSourceIdx = cursorIndex;
+                resetSessionBackup();
                 bool ok = loadAndValidateSelectedSource(ui, storagePaths,
                                                         sources[selectedSourceIdx],
                                                         currentRaw, summary, hasRawAttempt,
@@ -303,8 +360,17 @@ int main(int argc, char** argv) {
             if (kDown & KEY_A) {
                 statusToast[0] = '\0';
                 if (cursorIndex >= 2 && cursorIndex <= 5) {
-                    snprintf(statusToast, sizeof(statusToast),
-                             "Resource editing unlocks in Milestone 3.");
+                    if (!summary.regionWriteSupported) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "JP saves are read-only in v1 (editing locked).");
+                    } else {
+                        summaryReturnCursor = cursorIndex;
+                        ResourceField field = summaryRowToResourceField(cursorIndex);
+                        editSession = initResourceEditSession(field, summary);
+                        repeatKeyMask = 0;
+                        repeatHoldFrames = 0;
+                        state = STATE_EDIT_RESOURCE;
+                    }
                 } else if (cursorIndex == 6 && selectedSourceIdx >= 0) {
                     renderBusyFrame(ui, "Backing Up Save...",
                                     "Copying 7 files & verifying SHA-256...", false);
@@ -365,6 +431,115 @@ int main(int argc, char** argv) {
             } else if (kDown & KEY_Y) {
                 rescanAndEnter();
             }
+        } else if (state == STATE_EDIT_RESOURCE) {
+            const ResourceMeta& meta = getResourceMeta(editSession.field);
+            u32 kDownStep = kDown & STEP_KEY_MASK;
+            u32 kHeldStep = kHeld & STEP_KEY_MASK;
+
+            // Hold-to-repeat applies only to step keys; action keys never auto-repeat.
+            if (kDownStep != 0) {
+                repeatKeyMask = kDownStep;
+                repeatHoldFrames = 0;
+            } else if (kHeldStep != 0 && kHeldStep == repeatKeyMask) {
+                repeatHoldFrames++;
+                if (repeatHoldFrames >= REPEAT_DELAY_FRAMES &&
+                    ((repeatHoldFrames - REPEAT_DELAY_FRAMES) % REPEAT_INTERVAL_FRAMES) == 0) {
+                    kDownStep = repeatKeyMask;
+                }
+            } else {
+                repeatKeyMask = kHeldStep;
+                repeatHoldFrames = 0;
+            }
+
+            if (kDownStep != 0) {
+                statusToast[0] = '\0';
+                if (kDownStep & KEY_DLEFT)  stepResourceEdit(editSession, -(int64_t)meta.stepSmall);
+                if (kDownStep & KEY_DRIGHT) stepResourceEdit(editSession,  (int64_t)meta.stepSmall);
+                if (kDownStep & KEY_DDOWN)  stepResourceEdit(editSession, -(int64_t)meta.stepMedium);
+                if (kDownStep & KEY_DUP)    stepResourceEdit(editSession,  (int64_t)meta.stepMedium);
+                if (kDownStep & KEY_L)      stepResourceEdit(editSession, -(int64_t)meta.stepLarge);
+                if (kDownStep & KEY_R)      stepResourceEdit(editSession,  (int64_t)meta.stepLarge);
+            }
+
+            if (kDown & KEY_X) {
+                setResourceEditMax(editSession);
+                statusToast[0] = '\0';
+            } else if (kDown & KEY_Y) {
+                revertResourceEdit(editSession);
+                snprintf(statusToast, sizeof(statusToast), "Reverted to current value.");
+            } else if (kDown & KEY_B) {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                state = STATE_SUMMARY;
+                cursorIndex = summaryReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Edit cancelled. Save untouched.");
+            } else if (kDown & KEY_A) {
+                if (!canConfirmResourceEdit(editSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No change to save. Adjust value or [B] Cancel.");
+                } else {
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_EDIT;
+                }
+            }
+        } else if (state == STATE_CONFIRM_EDIT) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_RESOURCE;
+                snprintf(statusToast, sizeof(statusToast),
+                         "Save cancelled. No backup or write made.");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Edit...",
+                                "Backing up, writing common.sav, verifying 7/7...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitSingleResourceEdit(storagePaths, activeSrc,
+                                                       currentRaw, summary,
+                                                       editSession.field,
+                                                       editSession.stagedValue,
+                                                       sessionBackedUp,
+                                                       sessionBackupDir,
+                                                       createdNewBackup,
+                                                       createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_SUMMARY;
+                        cursorIndex = summaryReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Saved! Backup: %.44s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Saved & verified 7/7 SHA-256!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_SUMMARY;
+                    cursorIndex = summaryReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
         } else if (state == STATE_BACKUP_BROWSER) {
             int total = compatibleBackups.empty() ? 1 : (int)compatibleBackups.size();
             adjustListNav(kDown, total, cursorIndex, scrollOffset);
@@ -405,6 +580,7 @@ int main(int argc, char** argv) {
                 TxResult tx = restoreFromBackup(storagePaths, activeSrc,
                                                 summary.detectedRegion, selectedBackup);
                 if (tx.ok) {
+                    resetSessionBackup();
                     bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
                                                             currentRaw, summary, hasRawAttempt,
                                                             nullptr, 0);
@@ -470,7 +646,7 @@ int main(int argc, char** argv) {
         C2D_TextBufClear(ui.bottomBuf);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
-        char statusBanner[96] = "Milestone 2: Backup & Restore";
+        char statusBanner[96] = "Milestone 3: Safe Resource Editor";
         char bottomHint[256] = "";
 
         if (state == STATE_RECOVERY) {
@@ -555,8 +731,8 @@ int main(int argc, char** argv) {
 
             auto pushRow = [&](const char* lbl, const char* val, u32 valColor) {
                 UIRow r;
-                snprintf(r.label, sizeof(r.label), "%s", lbl);
-                snprintf(r.value, sizeof(r.value), "%s", val);
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = valColor;
                 rows.push_back(r);
             };
@@ -571,21 +747,22 @@ int main(int argc, char** argv) {
             pushRow("Target Save", targetVal, Theme::colHeader());
             pushRow("Integrity Check", "7/7 Files Valid", Theme::colOkGreen());
 
+            u32 resValCol = summary.regionWriteSupported ? Theme::colHeader() : 0;
             char valBuf[48];
             snprintf(valBuf, sizeof(valBuf), "%s G%s", goldFmt, summary.goldAboveGameCap ? " (>cap)" : "");
-            pushRow("Gold", valBuf, 0);
+            pushRow("Gold", valBuf, resValCol);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.gameTickets,
                      summary.ticketsAboveGameCap ? " (>cap)" : "");
-            pushRow("Game Tickets", valBuf, 0);
+            pushRow("Game Tickets", valBuf, resValCol);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.hpBananas,
                      summary.bananasAboveGameCap ? " (>cap)" : "");
-            pushRow("HP Bananas", valBuf, 0);
+            pushRow("HP Bananas", valBuf, resValCol);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.mpCandies,
                      summary.candiesAboveGameCap ? " (>cap)" : "");
-            pushRow("MP Candies", valBuf, 0);
+            pushRow("MP Candies", valBuf, resValCol);
 
             if (backupCountForSource > 0) {
                 snprintf(valBuf, sizeof(valBuf), "%d saved", backupCountForSource);
@@ -619,13 +796,122 @@ int main(int argc, char** argv) {
 
             snprintf(statusBanner, sizeof(statusBanner), "%s",
                      summary.regionWriteSupported
-                         ? "Milestone 2: Backup & Restore"
+                         ? "Milestone 3: Safe Resource Editor"
                          : "JP Save: Read-Only Mode in v1");
             snprintf(bottomHint, sizeof(bottomHint),
                      "Active: %s\n"
-                     "[A] Open / Backup / Restore   [Y] Rescan\n"
+                     "[A] Edit / Backup / Restore   [Y] Rescan\n"
                      "[START] Exit",
                      activeSrc.displayLabel);
+        } else if (state == STATE_EDIT_RESOURCE) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            const ResourceMeta& meta = getResourceMeta(editSession.field);
+            char curFmt[40];
+            char newFmt[40];
+            char maxFmt[40];
+            char curDisp[48];
+            char deltaDisp[48];
+            formatResourceValue(editSession.field, editSession.originalValue, curFmt, sizeof(curFmt));
+            formatResourceValue(editSession.field, editSession.stagedValue, newFmt, sizeof(newFmt));
+            formatResourceValue(editSession.field, meta.maxValue, maxFmt, sizeof(maxFmt));
+
+            snprintf(curDisp, sizeof(curDisp), "%s%s", curFmt,
+                     editSession.originalAboveCap ? " (>cap)" : "");
+
+            int64_t diff = (int64_t)editSession.stagedValue - (int64_t)editSession.originalValue;
+            if (diff == 0) {
+                snprintf(deltaDisp, sizeof(deltaDisp), "No change");
+            } else {
+                char absFmt[36];
+                u32 absDiff = (u32)(diff < 0 ? -diff : diff);
+                formatResourceValue(editSession.field, absDiff, absFmt, sizeof(absFmt));
+                snprintf(deltaDisp, sizeof(deltaDisp), "%c%s", diff > 0 ? '+' : '-', absFmt);
+            }
+
+            const char* stepDesc = (editSession.field == RES_GOLD)
+                ? "L/R:10k  U/D:1k  </>:100"
+                : "L/R:100  U/D:10  </>:1";
+
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                rows.push_back(r);
+            };
+            pushInfo("Current Value", curDisp, 0);
+            u32 newCol = (editSession.stagedValue > meta.maxValue)
+                ? Theme::colCrimson()
+                : (editSession.modified ? Theme::colOkGreen() : Theme::colTextDark());
+            pushInfo("New Value", newFmt, newCol);
+            pushInfo("Change", deltaDisp,
+                     diff == 0 ? Theme::colTextMuted() : (diff > 0 ? Theme::colOkGreen() : Theme::colCrimson()));
+            pushInfo("Verified Max", maxFmt, Theme::colHeader());
+            pushInfo("Step Controls", stepDesc, Theme::colTextDark());
+
+            char cardTitle[64];
+            snprintf(cardTitle, sizeof(cardTitle), "Adjust %s (common.sav)", meta.name);
+            const char* note = (editSession.originalAboveCap && !editSession.modified)
+                ? "Pre-existing value is above verified max. First step clamps into range. [A] disabled until changed."
+                : "Adjust with D-pad/L/R, [X] Max, or [Y] Revert. [B] cancels with zero writes and no backup.";
+
+            drawTopDetailCardFrame(ui, "Edit Resource", cardTitle, false,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows, note);
+
+            snprintf(statusBanner, sizeof(statusBanner), "Editing %s (Hold D-pad/L/R)", meta.name);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[L/R] Large  [U/D] Med  [</>] Small\n"
+                     "[X] Max   [Y] Revert\n"
+                     "[A] Review Confirm   [B] Cancel");
+        } else if (state == STATE_CONFIRM_EDIT) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            const ResourceMeta& meta = getResourceMeta(editSession.field);
+            char curFmt[24];
+            char newFmt[24];
+            char transition[48];
+            char backupStat[48];
+            formatResourceValue(editSession.field, editSession.originalValue, curFmt, sizeof(curFmt));
+            formatResourceValue(editSession.field, editSession.stagedValue, newFmt, sizeof(newFmt));
+            snprintf(transition, sizeof(transition), "%.19s -> %.19s", curFmt, newFmt);
+
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                rows.push_back(r);
+            };
+            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader());
+            pushInfo("Resource", meta.name, 0);
+            pushInfo("Current -> New", transition, Theme::colOkGreen());
+            pushInfo("File Written", "common.sav only (6 untouched)", Theme::colHeader());
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson());
+
+            drawTopDetailCardFrame(ui, "Confirm Resource Edit",
+                                   "Save This Change?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to save common.sav and verify 7/7 SHA-256 hashes. "
+                                   "Press [B] to cancel with no backup or write.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm Before Writing Save");
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm & Save common.sav\n"
+                     "[B] Cancel (No Backup or Write)\n"
+                     "[START] Exit");
         } else if (state == STATE_BACKUP_BROWSER) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
             std::vector<UIRow> rows;
