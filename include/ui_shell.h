@@ -61,7 +61,7 @@ void drawTextShadowed(C2D_TextBuf buf, const char* str, float x, float y,
 void drawTextRight(C2D_TextBuf buf, const char* str, float rightX, float y,
                    float scaleX, float scaleY, u32 color, u32 shadowColor);
 
-void renderBusyFrame(UIShellContext& ctx, const char* title, const char* subtitle);
+void renderBusyFrame(UIShellContext& ctx, const char* title, const char* subtitle, bool readOnlyBadge = false);
 
 void drawTopListFrame(UIShellContext& ctx,
                       const char* headerTitle,
@@ -71,6 +71,16 @@ void drawTopListFrame(UIShellContext& ctx,
                       const std::vector<UIRow>& rows,
                       int cursorIndex,
                       int scrollOffset);
+
+void drawTopDetailCardFrame(UIShellContext& ctx,
+                            const char* headerTitle,
+                            const char* cardTitle,
+                            bool alertCrimson,
+                            const char* regionBadge,
+                            const char* sourceBadge,
+                            bool readOnlyBadge,
+                            const std::vector<UIRow>& infoRows,
+                            const char* footerNote);
 
 void drawTopRefusalFrame(UIShellContext& ctx,
                          const char* headerTitle,

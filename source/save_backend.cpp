@@ -1,11 +1,16 @@
 #include "save_backend.h"
+#include "sha256.h"
 
 #include <algorithm>
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#endif
 
 SafeArchive::SafeArchive(u32 archiveId, FS_Path path) : mArchive(0) {
 #ifdef HOST_TEST
@@ -361,4 +366,333 @@ bool writeInspectLog(const char* outPath, const std::string& content) {
     fflush(f);
     fclose(f);
     return (written == content.size());
+}
+
+static bool makeSingleDir(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    if (isDirectoryPath(path)) return true;
+#if defined(_WIN32)
+    int rc = _mkdir(path);
+#else
+    int rc = mkdir(path, 0777);
+#endif
+    if (rc == 0) return true;
+    return (errno == EEXIST && isDirectoryPath(path));
+}
+
+bool ensureDirTree(const std::string& dirPath) {
+    if (dirPath.empty()) return false;
+
+    std::string norm = dirPath;
+    for (size_t i = 0; i < norm.size(); i++) {
+        if (norm[i] == '\\') norm[i] = '/';
+    }
+    while (norm.size() > 1 && norm[norm.size() - 1] == '/') {
+        // Keep trailing slash on root paths like "/" or "C:/" or "sdmc:/".
+        if (norm.size() == 3 && isalpha((unsigned char)norm[0]) && norm[1] == ':') break;
+        if (norm == "sdmc:/") break;
+        norm.pop_back();
+    }
+    if (isDirectoryPath(norm.c_str())) return true;
+
+    size_t startPos = 0;
+    if (norm.size() >= 6 && norm.compare(0, 6, "sdmc:/") == 0) {
+        startPos = 6;
+    } else if (norm.size() >= 3 && isalpha((unsigned char)norm[0]) && norm[1] == ':' && norm[2] == '/') {
+        startPos = 3;
+    } else if (norm[0] == '/') {
+        startPos = 1;
+    }
+
+    for (size_t i = startPos; i < norm.size(); i++) {
+        if (norm[i] == '/') {
+            if (i > startPos) {
+                std::string prefix = norm.substr(0, i);
+                if (!makeSingleDir(prefix.c_str())) return false;
+            }
+        }
+    }
+    return makeSingleDir(norm.c_str());
+}
+
+bool writeWholeFileAndVerifySha256(const std::string& path,
+                                    const std::vector<u8>& data,
+                                    const char expectedHex[65]) {
+    if (path.empty() || !isValidSha256Hex(expectedHex)) return false;
+
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+
+    size_t totalWritten = 0;
+    while (totalWritten < data.size()) {
+        size_t chunk = fwrite(data.data() + totalWritten, 1, data.size() - totalWritten, f);
+        if (chunk == 0) {
+            fclose(f);
+            remove(path.c_str());
+            return false;
+        }
+        totalWritten += chunk;
+    }
+    if (fflush(f) != 0 || fclose(f) != 0) {
+        remove(path.c_str());
+        return false;
+    }
+
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    if ((u64)st.st_size != (u64)data.size()) return false;
+
+    FILE* rf = fopen(path.c_str(), "rb");
+    if (!rf) return false;
+
+    std::vector<u8> readBack(data.size());
+    size_t totalRead = 0;
+    while (totalRead < readBack.size()) {
+        size_t got = fread(readBack.data() + totalRead, 1, readBack.size() - totalRead, rf);
+        if (got == 0) break;
+        totalRead += got;
+    }
+    fclose(rf);
+    if (totalRead != data.size()) return false;
+
+    char actualHex[65];
+    sha256Hex(readBack.empty() ? nullptr : readBack.data(), readBack.size(), actualHex);
+    return sha256HexEqual(actualHex, expectedHex);
+}
+
+static std::string makeTempPath(const std::string& dirPath, const char* fileName, const char* suffix) {
+    return dirPath + "/" + fileName + suffix;
+}
+
+bool dirHasLeftoverMtseTempFiles(const std::string& dirPath, bool& outHasTmp, bool& outHasPrev) {
+    outHasTmp = false;
+    outHasPrev = false;
+    if (dirPath.empty() || !isDirectoryPath(dirPath.c_str())) return false;
+
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        std::string tmpPath = makeTempPath(dirPath, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
+        std::string prevPath = makeTempPath(dirPath, MIITOPIA_SAVE_FILES[i], ".mtse.prev");
+        if (isRegularFilePath(tmpPath.c_str())) outHasTmp = true;
+        if (isRegularFilePath(prevPath.c_str())) outHasPrev = true;
+    }
+    return outHasTmp || outHasPrev;
+}
+
+void cleanupMtseTempFilesInDir(const std::string& dirPath, bool removeTmp, bool removePrev) {
+    if (dirPath.empty() || !isDirectoryPath(dirPath.c_str())) return;
+
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (removeTmp) {
+            std::string tmpPath = makeTempPath(dirPath, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
+            if (isRegularFilePath(tmpPath.c_str())) {
+                remove(tmpPath.c_str());
+            }
+        }
+        if (removePrev) {
+            std::string prevPath = makeTempPath(dirPath, MIITOPIA_SAVE_FILES[i], ".mtse.prev");
+            if (isRegularFilePath(prevPath.c_str())) {
+                remove(prevPath.c_str());
+            }
+        }
+    }
+}
+
+static void rollbackAtomicDirSwap(const std::string& dir, const bool hadOrig[MIITOPIA_FILE_COUNT],
+                                  const bool swapped[MIITOPIA_FILE_COUNT]) {
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (!swapped[i]) continue;
+        std::string origPath = dir + "/" + MIITOPIA_SAVE_FILES[i];
+        std::string prevPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.prev");
+        if (hadOrig[i] && isRegularFilePath(prevPath.c_str())) {
+            remove(origPath.c_str());
+            rename(prevPath.c_str(), origPath.c_str());
+        } else {
+            remove(origPath.c_str());
+        }
+    }
+    cleanupMtseTempFilesInDir(dir, true, true);
+}
+
+bool writeRawSaveToDirAtomic(const char* dirPath,
+                             const RawSaveFolder& newRaw,
+                             const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
+                             std::string& outError) {
+    outError.clear();
+    if (!dirPath || !isDirectoryPath(dirPath)) {
+        outError = "Target directory does not exist.";
+        return false;
+    }
+
+    std::string dir(dirPath);
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (!newRaw.files[i].present || !isValidSha256Hex(expectedPostSha256[i])) {
+            outError = std::string("Missing source data or hash for ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+        char memHex[65];
+        sha256Hex(newRaw.files[i].bytes.empty() ? nullptr : newRaw.files[i].bytes.data(),
+                  newRaw.files[i].bytes.size(), memHex);
+        if (!sha256HexEqual(memHex, expectedPostSha256[i])) {
+            outError = std::string("In-memory hash mismatch for ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+    }
+
+    // Phase 1: Stage and verify all 7 temp files without touching originals.
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        std::string tmpPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
+        if (!writeWholeFileAndVerifySha256(tmpPath, newRaw.files[i].bytes, expectedPostSha256[i])) {
+            cleanupMtseTempFilesInDir(dir, true, false);
+            outError = std::string("Failed staging ") + MIITOPIA_SAVE_FILES[i] + ".mtse.tmp";
+            return false;
+        }
+    }
+
+    // Phase 2: Move originals to .mtse.prev and rename verified .mtse.tmp files into place.
+    bool hadOrig[MIITOPIA_FILE_COUNT];
+    bool swapped[MIITOPIA_FILE_COUNT];
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        hadOrig[i] = false;
+        swapped[i] = false;
+    }
+
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        std::string origPath = dir + "/" + MIITOPIA_SAVE_FILES[i];
+        std::string tmpPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.tmp");
+        std::string prevPath = makeTempPath(dir, MIITOPIA_SAVE_FILES[i], ".mtse.prev");
+
+        if (isRegularFilePath(prevPath.c_str())) {
+            remove(prevPath.c_str());
+        }
+        if (isRegularFilePath(origPath.c_str())) {
+            hadOrig[i] = true;
+            if (rename(origPath.c_str(), prevPath.c_str()) != 0) {
+                rollbackAtomicDirSwap(dir, hadOrig, swapped);
+                outError = std::string("Failed moving original ") + MIITOPIA_SAVE_FILES[i];
+                return false;
+            }
+        }
+        if (rename(tmpPath.c_str(), origPath.c_str()) != 0) {
+            if (hadOrig[i] && isRegularFilePath(prevPath.c_str())) {
+                rename(prevPath.c_str(), origPath.c_str());
+            }
+            rollbackAtomicDirSwap(dir, hadOrig, swapped);
+            outError = std::string("Failed swapping in ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+        swapped[i] = true;
+    }
+
+    // Phase 3: Re-read all 7 final files from disk and verify SHA-256 before removing .mtse.prev.
+    RawSaveFolder verifyRaw;
+    if (!loadRawSaveFromDir(dir.c_str(), verifyRaw)) {
+        rollbackAtomicDirSwap(dir, hadOrig, swapped);
+        outError = "Failed re-reading target directory after swap.";
+        return false;
+    }
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (!verifyRaw.files[i].present ||
+            verifyRaw.files[i].bytes.size() != newRaw.files[i].bytes.size()) {
+            rollbackAtomicDirSwap(dir, hadOrig, swapped);
+            outError = std::string("Post-swap size mismatch on ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+        char actualHex[65];
+        sha256Hex(verifyRaw.files[i].bytes.empty() ? nullptr : verifyRaw.files[i].bytes.data(),
+                  verifyRaw.files[i].bytes.size(), actualHex);
+        if (!sha256HexEqual(actualHex, expectedPostSha256[i])) {
+            rollbackAtomicDirSwap(dir, hadOrig, swapped);
+            outError = std::string("Post-swap SHA-256 mismatch on ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+    }
+
+    cleanupMtseTempFilesInDir(dir, true, true);
+    return true;
+}
+
+bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
+                                     const RawSaveFolder& newRaw,
+                                     const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
+                                     std::string& outError) {
+    if (target.type == SOURCE_CHECKPOINT || target.type == SOURCE_TEST_FOLDER) {
+        return writeRawSaveToDirAtomic(target.sdDirPath, newRaw, expectedPostSha256, outError);
+    }
+
+#ifdef HOST_TEST
+    (void)newRaw;
+    (void)expectedPostSha256;
+    outError = "Live archive writes are unavailable in HOST_TEST.";
+    return false;
+#else
+    outError.clear();
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (!newRaw.files[i].present || !isValidSha256Hex(expectedPostSha256[i])) {
+            outError = std::string("Missing source data or hash for ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+        char memHex[65];
+        sha256Hex(newRaw.files[i].bytes.empty() ? nullptr : newRaw.files[i].bytes.data(),
+                  newRaw.files[i].bytes.size(), memHex);
+        if (!sha256HexEqual(memHex, expectedPostSha256[i])) {
+            outError = std::string("In-memory hash mismatch for ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+    }
+
+    u32 pathData[3] = {target.mediaType, target.titleLowId, MIITOPIA_TITLE_HIGH};
+    FS_Path arcPath = {PATH_BINARY, 12, (const void*)pathData};
+    SafeArchive arc(ARCHIVE_USER_SAVEDATA, arcPath);
+    if (!arc.isOpen()) {
+        outError = "Failed to open live save archive for writing.";
+        return false;
+    }
+
+    // Write all 7 files first; only commit if every file write succeeds.
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        char relPath[64];
+        snprintf(relPath, sizeof(relPath), "/%s", MIITOPIA_SAVE_FILES[i]);
+
+        Handle fh = 0;
+        Result res = FSUSER_OpenFile(&fh, arc.get(), fsMakePath(PATH_ASCII, relPath),
+                                     FS_OPEN_WRITE | FS_OPEN_CREATE, 0);
+        if (R_FAILED(res)) {
+            outError = std::string("Failed opening live file ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+
+        u64 fileSize = (u64)newRaw.files[i].bytes.size();
+        res = FSFILE_SetSize(fh, fileSize);
+        if (R_FAILED(res)) {
+            FSFILE_Close(fh);
+            outError = std::string("Failed sizing live file ") + MIITOPIA_SAVE_FILES[i];
+            return false;
+        }
+
+        u64 offset = 0;
+        while (offset < fileSize) {
+            u32 chunkSize = (u32)((fileSize - offset) > 65536ULL ? 65536ULL : (fileSize - offset));
+            u32 bytesWritten = 0;
+            res = FSFILE_Write(fh, &bytesWritten, offset,
+                               newRaw.files[i].bytes.data() + offset,
+                               chunkSize, FS_WRITE_FLUSH);
+            if (R_FAILED(res) || bytesWritten != chunkSize) {
+                FSFILE_Close(fh);
+                outError = std::string("Failed writing live file ") + MIITOPIA_SAVE_FILES[i];
+                return false;
+            }
+            offset += bytesWritten;
+        }
+        FSFILE_Close(fh);
+    }
+
+    Result commitRes = FSUSER_ControlArchive(arc.get(), ARCHIVE_ACTION_COMMIT_SAVE_DATA,
+                                             nullptr, 0, nullptr, 0);
+    if (R_FAILED(commitRes)) {
+        outError = "Failed committing live save archive.";
+        return false;
+    }
+
+    return true;
+#endif
 }

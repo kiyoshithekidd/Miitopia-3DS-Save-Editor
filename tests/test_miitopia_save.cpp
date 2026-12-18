@@ -1,5 +1,7 @@
+#include "backup_manager.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
+#include "sha256.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -456,6 +458,337 @@ static void testCottageAndFlagIntegrityRefusal() {
     printf("[PASS] testCottageAndFlagIntegrityRefusal\n");
 }
 
+static void writeTextToFile(const std::string& path, const std::string& content) {
+    std::vector<u8> bytes(content.begin(), content.end());
+    writeFileBytes(path, bytes);
+}
+
+static SaveSourceInfo makeDiskSource(SaveSourceType type, SaveRegion region,
+                                     const char* label, const char* subLabel,
+                                     const std::string& dirPath) {
+    SaveSourceInfo src;
+    memset(&src, 0, sizeof(src));
+    src.type = type;
+    src.hintRegion = region;
+    src.titleLowId = (region == REGION_US) ? MIITOPIA_TITLE_LOW_US
+                   : (region == REGION_EU) ? MIITOPIA_TITLE_LOW_EU
+                   : (region == REGION_JP) ? MIITOPIA_TITLE_LOW_JP : 0u;
+    src.mediaType = MEDIATYPE_SD;
+    snprintf(src.displayLabel, sizeof(src.displayLabel), "%s", label);
+    snprintf(src.subLabel, sizeof(src.subLabel), "%s", subLabel);
+    snprintf(src.sdDirPath, sizeof(src.sdDirPath), "%s", dirPath.c_str());
+    return src;
+}
+
+static bool foldersByteEqual(const RawSaveFolder& a, const RawSaveFolder& b) {
+    for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+        if (a.files[i].present != b.files[i].present) return false;
+        if (a.files[i].bytes != b.files[i].bytes) return false;
+    }
+    return true;
+}
+
+static void testSha256KnownVectors() {
+    char hex[65];
+
+    // Empty string
+    sha256Hex(nullptr, 0, hex);
+    assert(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+
+    // "abc"
+    const char* abc = "abc";
+    sha256Hex((const u8*)abc, 3, hex);
+    assert(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+    // Two-block FIPS 180-4 vector
+    const char* v2 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    sha256Hex((const u8*)v2, strlen(v2), hex);
+    assert(strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") == 0);
+
+    assert(isValidSha256Hex(hex));
+    assert(sha256HexEqual(hex, "248D6A61D20638B8E5C026930C3E6039A33CE45964FF2167F6ECEDD419DB06C1"));
+    assert(!isValidSha256Hex("1234"));
+    assert(!isValidSha256Hex("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+    printf("[PASS] testSha256KnownVectors\n");
+}
+
+static void testBackupCreateVerifyAndInitialTag() {
+    std::string root = "/tmp/mtse_test_m2_backup_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/save_us";
+
+    RawSaveFolder raw = makeSyntheticSave(false);
+    writeSaveFolderToDisk(saveDir, raw);
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                        "Checkpoint (US)", "clean_slot", saveDir);
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    // First backup must be tagged INITIAL with complete=1 manifest.
+    BackupRecord first;
+    std::string err;
+    assert(createWholeFolderBackup(paths, src, raw, sum, first, err));
+    assert(first.complete);
+    assert(first.isInitial);
+    assert(first.region == REGION_US);
+
+    RawSaveFolder loaded;
+    assert(verifyBackupFolder(first, loaded, err));
+    assert(foldersByteEqual(loaded, raw));
+
+    // Second backup gets unique folder name and isInitial=false.
+    BackupRecord second;
+    assert(createWholeFolderBackup(paths, src, raw, sum, second, err));
+    assert(second.complete);
+    assert(!second.isInitial);
+    assert(second.fullPath != first.fullPath);
+    assert(countBackupsForSource(paths, first.sourceKey) == 2);
+
+    // ensureSessionBackup reuses verified session backup without creating a third.
+    bool sessionBacked = false;
+    std::string sessionDir;
+    BackupRecord ses1, ses2;
+    assert(ensureSessionBackup(paths, src, raw, sum, sessionBacked, sessionDir, ses1, err));
+    assert(sessionBacked);
+    assert(ensureSessionBackup(paths, src, raw, sum, sessionBacked, sessionDir, ses2, err));
+    assert(ses1.fullPath == ses2.fullPath);
+    assert(countBackupsForSource(paths, first.sourceKey) == 3);
+
+    // Tampering with one backed-up file must fail SHA-256 verification.
+    std::vector<u8> tampered = raw.files[0].bytes;
+    tampered[COMMON_OFF_GOLD] ^= 0x01u;
+    writeFileBytes(first.fullPath + "/common.sav", tampered);
+    assert(!verifyBackupFolder(first, loaded, err));
+    assert(err.find("SHA-256") != std::string::npos);
+
+    rmRf(root);
+    printf("[PASS] testBackupCreateVerifyAndInitialTag\n");
+}
+
+static void testBackupBrowserRegionFilterAndOrdering() {
+    std::string root = "/tmp/mtse_test_m2_filter_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+
+    RawSaveFolder rawUs = makeSyntheticSave(false);
+    RawSaveFolder rawEu = makeSyntheticSave(false);
+    RawSaveFolder rawJp = makeSyntheticSave(true);
+
+    MiitopiaSaveSummary sumUs, sumEu, sumJp;
+    assert(validateAndParseSave(rawUs, REGION_US, SOURCE_CHECKPOINT, sumUs));
+    assert(validateAndParseSave(rawEu, REGION_EU, SOURCE_CHECKPOINT, sumEu));
+    assert(validateAndParseSave(rawJp, REGION_JP, SOURCE_CHECKPOINT, sumJp));
+
+    SaveSourceInfo srcUs = makeDiskSource(SOURCE_CHECKPOINT, REGION_US, "Checkpoint (US)", "us1", root + "/us");
+    SaveSourceInfo srcEu = makeDiskSource(SOURCE_CHECKPOINT, REGION_EU, "Checkpoint (EU)", "eu1", root + "/eu");
+    SaveSourceInfo srcJp = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP, "Checkpoint (JP)", "jp1", root + "/jp");
+
+    BackupRecord bUs1, bUs2, bEu, bJp;
+    std::string err;
+    assert(createWholeFolderBackup(paths, srcUs, rawUs, sumUs, bUs1, err));
+    assert(createWholeFolderBackup(paths, srcUs, rawUs, sumUs, bUs2, err));
+    assert(createWholeFolderBackup(paths, srcEu, rawEu, sumEu, bEu, err));
+    assert(createWholeFolderBackup(paths, srcJp, rawJp, sumJp, bJp, err));
+
+    // Add an incomplete backup folder (missing complete=1) to verify it is skipped.
+    std::string incDir = paths.backupsDir + "/chk_US_partial_20990101_000000";
+    mkdirRecursive(incDir);
+    writeTextToFile(incDir + "/manifest.txt", "version=1\nsource_key=chk_US_partial\n");
+
+    std::vector<BackupRecord> compatUs;
+    int incompleteCount = 0;
+    listCompatibleBackups(paths, REGION_US, SOURCE_CHECKPOINT, compatUs, &incompleteCount);
+    assert(compatUs.size() == 2);
+    assert(incompleteCount == 1);
+    assert(compatUs[0].folderName > compatUs[1].folderName);
+    assert(compatUs[0].region == REGION_US && compatUs[1].region == REGION_US);
+
+    std::vector<BackupRecord> compatEu;
+    listCompatibleBackups(paths, REGION_EU, SOURCE_CHECKPOINT, compatEu, nullptr);
+    assert(compatEu.size() == 1);
+    assert(compatEu[0].region == REGION_EU);
+
+    // JP restore is locked read-only in v1.
+    std::vector<BackupRecord> compatJp;
+    listCompatibleBackups(paths, REGION_JP, SOURCE_CHECKPOINT, compatJp, nullptr);
+    assert(compatJp.empty());
+
+    // test_save (REGION_US_OR_EU) accepts US and EU backups but never JP.
+    std::vector<BackupRecord> compatTest;
+    listCompatibleBackups(paths, REGION_US_OR_EU, SOURCE_TEST_FOLDER, compatTest, nullptr);
+    assert(compatTest.size() == 3);
+
+    rmRf(root);
+    printf("[PASS] testBackupBrowserRegionFilterAndOrdering\n");
+}
+
+static void testVerifiedRestoreAndCancelByteIdentity() {
+    std::string root = "/tmp/mtse_test_m2_restore_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/chk_save";
+
+    // State A (original)
+    RawSaveFolder stateA = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(stateA.files[0].bytes, COMMON_OFF_GOLD, 12345u);
+    writeSaveFolderToDisk(saveDir, stateA);
+
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                        "Checkpoint (US)", "slotA", saveDir);
+    MiitopiaSaveSummary sumA;
+    assert(validateAndParseSave(stateA, REGION_US, SOURCE_CHECKPOINT, sumA));
+
+    BackupRecord backupA;
+    std::string err;
+    assert(createWholeFolderBackup(paths, src, stateA, sumA, backupA, err));
+
+    // Overwrite target on disk with State B (different gold)
+    RawSaveFolder stateB = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(stateB.files[0].bytes, COMMON_OFF_GOLD, 99999u);
+    writeSaveFolderToDisk(saveDir, stateB);
+
+    // Verify tampered backup refuses restore and leaves State B byte-identical.
+    BackupRecord badBackup = backupA;
+    badBackup.fullPath = root + "/tampered_bak";
+    mkdirRecursive(badBackup.fullPath);
+    writeSaveFolderToDisk(badBackup.fullPath, stateA);
+    std::vector<u8> corruptCommon = stateA.files[0].bytes;
+    corruptCommon[0x40] ^= 0xAAu;
+    writeFileBytes(badBackup.fullPath + "/common.sav", corruptCommon);
+    // Copy manifest.txt from backupA
+    FILE* mf = fopen((backupA.fullPath + "/manifest.txt").c_str(), "rb");
+    assert(mf != nullptr);
+    std::string mtext;
+    char mbuf[256];
+    size_t got = 0;
+    while ((got = fread(mbuf, 1, sizeof(mbuf), mf)) > 0) mtext.append(mbuf, got);
+    fclose(mf);
+    writeTextToFile(badBackup.fullPath + "/manifest.txt", mtext);
+
+    TxResult badTx = restoreFromBackup(paths, src, REGION_US, badBackup);
+    assert(!badTx.ok);
+    RawSaveFolder afterBad;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterBad));
+    assert(foldersByteEqual(afterBad, stateB));
+
+    // JP restore must be refused without touching target.
+    TxResult jpTx = restoreFromBackup(paths, src, REGION_JP, backupA);
+    assert(!jpTx.ok);
+
+    // Verified restore of backupA returns target byte-identical to stateA and clears journal/temps.
+    TxResult okTx = restoreFromBackup(paths, src, REGION_US, backupA);
+    assert(okTx.ok);
+    assert(okTx.verifiedCount == MIITOPIA_FILE_COUNT);
+    assert(!okTx.journalLeftBehind);
+
+    RawSaveFolder afterRestore;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterRestore));
+    assert(foldersByteEqual(afterRestore, stateA));
+
+    struct stat st;
+    assert(stat(paths.pendingTxPath.c_str(), &st) != 0);
+    bool hasTmp = false, hasPrev = false;
+    assert(!dirHasLeftoverMtseTempFiles(saveDir, hasTmp, hasPrev));
+
+    rmRf(root);
+    printf("[PASS] testVerifiedRestoreAndCancelByteIdentity\n");
+}
+
+static void testTransactionalRecoveryPendingTxAndTempFiles() {
+    std::string root = "/tmp/mtse_test_m2_recovery_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/chk_rec";
+
+    RawSaveFolder preRaw = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(preRaw.files[0].bytes, COMMON_OFF_GOLD, 500u);
+    RawSaveFolder postRaw = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(postRaw.files[0].bytes, COMMON_OFF_GOLD, 5000u);
+
+    writeSaveFolderToDisk(saveDir, preRaw);
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                        "Checkpoint (US)", "rec1", saveDir);
+    std::vector<SaveSourceInfo> sources;
+    sources.push_back(src);
+
+    MiitopiaSaveSummary preSum;
+    assert(validateAndParseSave(preRaw, REGION_US, SOURCE_CHECKPOINT, preSum));
+    BackupRecord backup;
+    std::string err;
+    assert(createWholeFolderBackup(paths, src, preRaw, preSum, backup, err));
+
+    char preSha[MIITOPIA_FILE_COUNT][65];
+    char postSha[MIITOPIA_FILE_COUNT][65];
+    computeFolderSha256(preRaw, preSha);
+    computeFolderSha256(postRaw, postSha);
+
+    auto writeSyntheticJournal = [&]() {
+        assert(ensureDirTree(paths.rootDir));
+        std::string j;
+        j += "version=1\noperation=EDIT\ntimestamp=20261218_130000\n";
+        j += "target_type=" + std::to_string((int)src.type) + "\n";
+        j += "target_media_type=" + std::to_string((unsigned long)src.mediaType) + "\n";
+        j += "target_title_low_id=001B4E00\ntarget_hint_region=" + std::to_string((int)REGION_US) + "\n";
+        j += "target_label=Checkpoint (US)\ntarget_sublabel=rec1\n";
+        j += "target_sd_dir=" + saveDir + "\n";
+        j += "region=" + std::to_string((int)REGION_US) + "\n";
+        j += "backup_dir=" + backup.fullPath + "\n";
+        for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+            j += "pre" + std::to_string(i) + "_sha256=" + preSha[i] + "\n";
+            j += "post" + std::to_string(i) + "_sha256=" + postSha[i] + "\n";
+        }
+        writeTextToFile(paths.pendingTxPath, j);
+    };
+
+    // Case 1: Target matches 7/7 pre-edit hashes.
+    writeSyntheticJournal();
+    PendingTransaction tx;
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.exists && tx.parseOk && tx.backupValid);
+    assert(tx.diagnosis == RECOVERY_INTACT_PRE);
+    assert(tx.matchesPreCount == 7 && tx.matchesPostCount == 6);
+    assert(cleanupPendingTransaction(paths, tx));
+    assert(!inspectPendingTransaction(paths, sources, tx));
+
+    // Case 2: Target matches 7/7 post-edit hashes.
+    writeSaveFolderToDisk(saveDir, postRaw);
+    writeSyntheticJournal();
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.diagnosis == RECOVERY_COMPLETE_POST);
+    assert(tx.matchesPostCount == 7 && tx.matchesPreCount == 6);
+    assert(cleanupPendingTransaction(paths, tx));
+
+    // Case 3: Partial / mid-write mismatch -> recover from verified backup back to preRaw.
+    RawSaveFolder brokenRaw = preRaw;
+    brokenRaw.files[0].bytes[COMMON_OFF_GOLD] ^= 0x55u;
+    writeSaveFolderToDisk(saveDir, brokenRaw);
+    writeTextToFile(saveDir + "/common.sav.mtse.tmp", "partial");
+    writeSyntheticJournal();
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.diagnosis == RECOVERY_PARTIAL_MISMATCH);
+    assert(tx.hasTempFiles && tx.backupValid);
+
+    BackupRecord recManifest;
+    assert(loadBackupManifest(tx.backupDir, recManifest));
+    TxResult recRes = restoreFromBackup(paths, tx.target, tx.region, recManifest);
+    assert(recRes.ok && recRes.verifiedCount == 7);
+    assert(!inspectPendingTransaction(paths, sources, tx));
+    RawSaveFolder recoveredRaw;
+    assert(loadRawSaveFromDir(saveDir.c_str(), recoveredRaw));
+    assert(foldersByteEqual(recoveredRaw, preRaw));
+
+    // Case 4: Orphan .mtse.tmp with no pending_tx.txt and intact 7/7 save.
+    writeTextToFile(saveDir + "/hero.sav.mtse.tmp", "stale");
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.diagnosis == RECOVERY_ORPHAN_TEMP_FILES);
+    assert(cleanupPendingTransaction(paths, tx));
+    assert(!inspectPendingTransaction(paths, sources, tx));
+
+    rmRf(root);
+    printf("[PASS] testTransactionalRecoveryPendingTxAndTempFiles\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -466,6 +799,11 @@ int main() {
     testCheckpointAndTestFolderDiscovery();
     testEarlyGamePartyCounts();
     testCottageAndFlagIntegrityRefusal();
+    testSha256KnownVectors();
+    testBackupCreateVerifyAndInitialTag();
+    testBackupBrowserRegionFilterAndOrdering();
+    testVerifiedRestoreAndCancelByteIdentity();
+    testTransactionalRecoveryPendingTxAndTempFiles();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

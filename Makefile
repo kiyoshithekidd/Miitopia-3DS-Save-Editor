@@ -15,7 +15,7 @@ ifeq ($(filter-out test clean,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)),)
 .PHONY: test clean
 
 test:
-	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/save_backend.cpp -o tests/test_runner
+	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp -o tests/test_runner
 	./tests/test_runner
 
 clean:
@@ -29,7 +29,7 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>dev
 endif
 
 APP_TITLE	:=	Miitopia Save Editor
-APP_DESCRIPTION	:=	On-device 3DS save inspector (M1 Read-Only)
+APP_DESCRIPTION	:=	On-device 3DS save editor (M2 Backup & Restore)
 APP_AUTHOR	:=	KiyoshiTheKidd
 ICON		:=	icon.png
 
@@ -108,7 +108,7 @@ clean:
 	@rm -fr $(BUILD) $(TARGET).3dsx $(TARGET).cia $(OUTPUT).smdh $(TARGET).elf tests/test_runner tests/test_runner.exe
 
 test:
-	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/save_backend.cpp -o tests/test_runner
+	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp -o tests/test_runner
 	./tests/test_runner
 
 else
