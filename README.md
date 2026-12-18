@@ -6,7 +6,7 @@ On-device save editor for *Miitopia* on the **Nintendo 3DS** (not Nintendo Switc
 
 - **Milestone 1 (Read-Only Inspector) merged to `main`** ([`#1`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/1), [`#2`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2), [`#3`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [`#4`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4), [`#12`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)) and verified on real 3DS hardware (1-party Checkpoint save, 3-party Checkpoint save, and live US SD digital save).
 - **Milestone 2 (Backup, Restore & Recovery) merged to `main`** ([`#5`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/5), [`#6`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/6), [`#7`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/7)) and verified on real 3DS hardware.
-- **Milestone 3 (Staged Resource Editors) implemented** ([`#8`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/8)). Ready for on-device QA (test on a Checkpoint copy first).
+- **Milestone 3 (Staged Resource Editors) merged and verified on real 3DS hardware** ([`#8`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/8)). An edited save loaded and the values showed in game. Still test on a Checkpoint copy first.
 
 > [!IMPORTANT]
 > This editor is for **Nintendo 3DS** *Miitopia* only (`00040000001B4E00` US, `00040000001B4F00` EU, `0004000000178800` JP). Nintendo Switch *Miitopia* uses a different save format and is not supported.
