@@ -1,3 +1,4 @@
+#include "backup_manager.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
 #include "ui_shell.h"
@@ -6,20 +7,56 @@
 #include <string.h>
 #include <vector>
 
-static const char* const INSPECT_LOG_PATH = "sdmc:/3ds/mtse/inspect_log.txt";
+static const int SUMMARY_ROW_COUNT = 12;
 
 enum MenuState {
     STATE_SOURCE_PICKER = 0,
     STATE_SUMMARY,
     STATE_PARTY_LIST,
     STATE_FILE_DETAILS,
+    STATE_BACKUP_BROWSER,
+    STATE_CONFIRM_RESTORE,
+    STATE_RECOVERY,
     STATE_REFUSED
 };
+
+static bool canClearPendingTx(const PendingTransaction& tx) {
+    return (tx.diagnosis == RECOVERY_INTACT_PRE ||
+            tx.diagnosis == RECOVERY_COMPLETE_POST ||
+            tx.diagnosis == RECOVERY_ORPHAN_TEMP_FILES);
+}
 
 static int buildTouchButtons(MenuState state,
                              bool hasMultipleSources,
                              bool hasRawAttempt,
+                             const PendingTransaction& pendingTx,
                              TouchButton outBtns[5]) {
+    if (state == STATE_RECOVERY) {
+        int count = 0;
+        if (pendingTx.backupValid) {
+            outBtns[count++] = {12.0f, 186.0f, 92.0f, 36.0f, KEY_A, "Restore",
+                                Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        }
+        if (canClearPendingTx(pendingTx)) {
+            float x = 12.0f + (float)count * 100.0f;
+            outBtns[count++] = {x, 186.0f, 92.0f, 36.0f, KEY_X, "Clear",
+                                Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        }
+        outBtns[count++] = {224.0f, 186.0f, 84.0f, 36.0f, KEY_START, "Exit",
+                            Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        return count;
+    }
+
+    if (state == STATE_CONFIRM_RESTORE) {
+        outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Restore",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[2] = {232.0f, 186.0f, 76.0f,  36.0f, KEY_START, "Exit",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        return 3;
+    }
+
     if (state == STATE_REFUSED) {
         int count = 0;
         if (hasMultipleSources) {
@@ -51,6 +88,18 @@ static int buildTouchButtons(MenuState state,
         return 4;
     }
 
+    if (state == STATE_BACKUP_BROWSER) {
+        outBtns[0] = {12.0f,  186.0f, 64.0f, 36.0f, KEY_DUP,   "Up",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {89.0f,  186.0f, 64.0f, 36.0f, KEY_DDOWN, "Down",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[2] = {167.0f, 186.0f, 64.0f, 36.0f, KEY_A,     "Verify",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[3] = {244.0f, 186.0f, 64.0f, 36.0f, KEY_B,     "Back",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 4;
+    }
+
     if (state == STATE_PARTY_LIST || state == STATE_FILE_DETAILS) {
         outBtns[0] = {12.0f,  186.0f, 64.0f, 36.0f, KEY_DUP,   "Up",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
@@ -75,13 +124,14 @@ static int buildTouchButtons(MenuState state,
 }
 
 static bool loadAndValidateSelectedSource(UIShellContext& ui,
+                                          const MtseStoragePaths& storagePaths,
                                           const SaveSourceInfo& src,
                                           RawSaveFolder& outRaw,
                                           MiitopiaSaveSummary& outSummary,
                                           bool& outHasRawAttempt,
                                           char* statusToast,
                                           size_t toastSize) {
-    renderBusyFrame(ui, "Inspecting Save...", "Reading 7 save files (read-only)...");
+    renderBusyFrame(ui, "Inspecting Save...", "Reading 7 save files (read-only)...", true);
     outHasRawAttempt = loadRawSaveFolder(src, outRaw);
 
     if (!outHasRawAttempt) {
@@ -94,7 +144,7 @@ static bool loadAndValidateSelectedSource(UIShellContext& ui,
 
     bool ok = validateAndParseSave(outRaw, src.hintRegion, src.type, outSummary);
     std::string report = formatInspectReport(src, outRaw, outSummary);
-    bool logged = writeInspectLog(INSPECT_LOG_PATH, report);
+    bool logged = writeInspectLog(storagePaths.inspectLogPath.c_str(), report);
     if (ok && statusToast && toastSize > 0) {
         snprintf(statusToast, toastSize, "%s",
                  logged ? "Inspect log written to sdmc:/3ds/mtse/inspect_log.txt"
@@ -110,11 +160,17 @@ int main(int argc, char** argv) {
     UIShellContext ui;
     initServices(ui);
 
+    MtseStoragePaths storagePaths = defaultMtsePaths();
     std::vector<SaveSourceInfo> sources;
     int selectedSourceIdx = -1;
     RawSaveFolder currentRaw;
     MiitopiaSaveSummary summary;
     memset(&summary, 0, sizeof(summary));
+    PendingTransaction pendingTx;
+    std::vector<BackupRecord> compatibleBackups;
+    BackupRecord selectedBackup;
+    int incompleteBackupCount = 0;
+    int backupCountForSource = 0;
     bool hasRawAttempt = false;
     char statusToast[96] = "";
 
@@ -122,15 +178,35 @@ int main(int argc, char** argv) {
     int cursorIndex = 0;
     int scrollOffset = 0;
     int summaryReturnCursor = 0;
+    int backupReturnCursor = 0;
+
+    auto refreshBackupLists = [&]() {
+        compatibleBackups.clear();
+        incompleteBackupCount = 0;
+        backupCountForSource = 0;
+        if (!summary.valid || selectedSourceIdx < 0 || selectedSourceIdx >= (int)sources.size()) {
+            return;
+        }
+        std::string key = makeSourceKey(sources[selectedSourceIdx], summary.detectedRegion);
+        backupCountForSource = countBackupsForSource(storagePaths, key);
+        listCompatibleBackups(storagePaths, summary.detectedRegion,
+                              sources[selectedSourceIdx].type,
+                              compatibleBackups, &incompleteBackupCount);
+    };
 
     auto rescanAndEnter = [&]() {
-        renderBusyFrame(ui, "Scanning Saves...", "Probing Cartridge, SD Digital & Checkpoint...");
+        renderBusyFrame(ui, "Scanning Saves...", "Probing saves & recovery journal...", true);
         discoverSaveSources(sources);
         selectedSourceIdx = -1;
         hasRawAttempt = false;
         statusToast[0] = '\0';
         cursorIndex = 0;
         scrollOffset = 0;
+
+        if (inspectPendingTransaction(storagePaths, sources, pendingTx)) {
+            state = STATE_RECOVERY;
+            return;
+        }
 
         if (sources.empty()) {
             memset(&summary, 0, sizeof(summary));
@@ -141,8 +217,10 @@ int main(int argc, char** argv) {
             state = STATE_REFUSED;
         } else if (sources.size() == 1) {
             selectedSourceIdx = 0;
-            bool ok = loadAndValidateSelectedSource(ui, sources[0], currentRaw, summary,
-                                                    hasRawAttempt, statusToast, sizeof(statusToast));
+            bool ok = loadAndValidateSelectedSource(ui, storagePaths, sources[0], currentRaw,
+                                                    summary, hasRawAttempt,
+                                                    statusToast, sizeof(statusToast));
+            if (ok) refreshBackupLists();
             state = ok ? STATE_SUMMARY : STATE_REFUSED;
         } else {
             state = STATE_SOURCE_PICKER;
@@ -159,7 +237,8 @@ int main(int argc, char** argv) {
             touchPosition touch;
             hidTouchRead(&touch);
             TouchButton tBtns[5];
-            int tBtnCount = buildTouchButtons(state, sources.size() > 1, hasRawAttempt, tBtns);
+            int tBtnCount = buildTouchButtons(state, sources.size() > 1, hasRawAttempt,
+                                              pendingTx, tBtns);
             kDown |= hitTestTouchButtons(touch, tBtns, tBtnCount);
         }
 
@@ -167,13 +246,46 @@ int main(int argc, char** argv) {
             break;
         }
 
-        if (state == STATE_SOURCE_PICKER) {
+        if (state == STATE_RECOVERY) {
+            if ((kDown & KEY_A) && pendingTx.backupValid) {
+                BackupRecord brec;
+                if (loadBackupManifest(pendingTx.backupDir, brec)) {
+                    renderBusyFrame(ui, "Recovering Save...",
+                                    "Restoring verified 7-file backup...", false);
+                    TxResult tx = restoreFromBackup(storagePaths, pendingTx.target,
+                                                    pendingTx.region, brec);
+                    if (tx.ok) {
+                        rescanAndEnter();
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Recovered & verified 7/7 SHA-256!");
+                    } else {
+                        inspectPendingTransaction(storagePaths, sources, pendingTx);
+                        snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                    }
+                } else {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Backup manifest unreadable; cannot restore.");
+                }
+            } else if ((kDown & KEY_X) && canClearPendingTx(pendingTx)) {
+                bool cleared = cleanupPendingTransaction(storagePaths, pendingTx);
+                if (cleared) {
+                    rescanAndEnter();
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Recovery journal/temp files cleared.");
+                } else {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Failed clearing recovery files.");
+                }
+            }
+        } else if (state == STATE_SOURCE_PICKER) {
             adjustListNav(kDown, (int)sources.size(), cursorIndex, scrollOffset);
             if ((kDown & KEY_A) && !sources.empty()) {
                 selectedSourceIdx = cursorIndex;
-                bool ok = loadAndValidateSelectedSource(ui, sources[selectedSourceIdx],
+                bool ok = loadAndValidateSelectedSource(ui, storagePaths,
+                                                        sources[selectedSourceIdx],
                                                         currentRaw, summary, hasRawAttempt,
                                                         statusToast, sizeof(statusToast));
+                if (ok) refreshBackupLists();
                 cursorIndex = 0;
                 scrollOffset = 0;
                 state = ok ? STATE_SUMMARY : STATE_REFUSED;
@@ -183,36 +295,60 @@ int main(int argc, char** argv) {
                 state = STATE_SUMMARY;
                 cursorIndex = summaryReturnCursor;
                 scrollOffset = 0;
-                adjustListNav(0, 10, cursorIndex, scrollOffset);
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
             }
         } else if (state == STATE_SUMMARY) {
-            const int summaryItemCount = 10;
-            adjustListNav(kDown, summaryItemCount, cursorIndex, scrollOffset);
+            adjustListNav(kDown, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
 
             if (kDown & KEY_A) {
                 statusToast[0] = '\0';
                 if (cursorIndex >= 2 && cursorIndex <= 5) {
                     snprintf(statusToast, sizeof(statusToast),
-                             "M1 Read-Only Inspector: edits unlock in Milestone 3.");
-                } else if (cursorIndex == 6) {
+                             "Resource editing unlocks in Milestone 3.");
+                } else if (cursorIndex == 6 && selectedSourceIdx >= 0) {
+                    renderBusyFrame(ui, "Backing Up Save...",
+                                    "Copying 7 files & verifying SHA-256...", false);
+                    BackupRecord newRec;
+                    std::string err;
+                    if (createWholeFolderBackup(storagePaths, sources[selectedSourceIdx],
+                                                currentRaw, summary, newRec, err)) {
+                        refreshBackupLists();
+                        snprintf(statusToast, sizeof(statusToast), "%sBackup OK (7/7 SHA-256)",
+                                 newRec.isInitial ? "[INITIAL] " : "");
+                    } else {
+                        snprintf(statusToast, sizeof(statusToast), "Backup failed: %.70s",
+                                 err.c_str());
+                    }
+                } else if (cursorIndex == 7 && selectedSourceIdx >= 0) {
+                    if (!summary.regionWriteSupported) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "JP saves are read-only in v1 (restore locked).");
+                    } else {
+                        summaryReturnCursor = cursorIndex;
+                        refreshBackupLists();
+                        cursorIndex = 0;
+                        scrollOffset = 0;
+                        state = STATE_BACKUP_BROWSER;
+                    }
+                } else if (cursorIndex == 8) {
                     summaryReturnCursor = cursorIndex;
                     state = STATE_PARTY_LIST;
                     cursorIndex = 0;
                     scrollOffset = 0;
-                } else if (cursorIndex == 7) {
+                } else if (cursorIndex == 9) {
                     summaryReturnCursor = cursorIndex;
                     state = STATE_FILE_DETAILS;
                     cursorIndex = 0;
                     scrollOffset = 0;
-                } else if (cursorIndex == 8 && selectedSourceIdx >= 0) {
+                } else if (cursorIndex == 10 && selectedSourceIdx >= 0) {
                     std::string report = formatInspectReport(sources[selectedSourceIdx], currentRaw, summary);
-                    bool logged = writeInspectLog(INSPECT_LOG_PATH, report);
+                    bool logged = writeInspectLog(storagePaths.inspectLogPath.c_str(), report);
                     snprintf(statusToast, sizeof(statusToast), "%s",
                              logged ? "Saved sdmc:/3ds/mtse/inspect_log.txt"
                                     : "Failed to write inspect_log.txt");
-                } else if (cursorIndex == 9) {
+                } else if (cursorIndex == 11) {
                     summaryReturnCursor = cursorIndex;
-                    renderBusyFrame(ui, "Scanning Saves...", "Refreshing available save sources...");
+                    renderBusyFrame(ui, "Scanning Saves...", "Refreshing available save sources...", true);
                     discoverSaveSources(sources);
                     cursorIndex = 0;
                     scrollOffset = 0;
@@ -229,13 +365,79 @@ int main(int argc, char** argv) {
             } else if (kDown & KEY_Y) {
                 rescanAndEnter();
             }
+        } else if (state == STATE_BACKUP_BROWSER) {
+            int total = compatibleBackups.empty() ? 1 : (int)compatibleBackups.size();
+            adjustListNav(kDown, total, cursorIndex, scrollOffset);
+
+            if (kDown & KEY_B) {
+                statusToast[0] = '\0';
+                state = STATE_SUMMARY;
+                cursorIndex = summaryReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+            } else if ((kDown & KEY_A) && !compatibleBackups.empty()) {
+                renderBusyFrame(ui, "Verifying Backup...",
+                                "Checking 7/7 backup SHA-256 hashes...", false);
+                RawSaveFolder dummyRaw;
+                std::string verr;
+                if (verifyBackupFolder(compatibleBackups[cursorIndex], dummyRaw, verr)) {
+                    selectedBackup = compatibleBackups[cursorIndex];
+                    backupReturnCursor = cursorIndex;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_RESTORE;
+                } else {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Backup SHA-256 failed! Refused.");
+                }
+            }
+        } else if (state == STATE_CONFIRM_RESTORE) {
+            if (kDown & KEY_B) {
+                state = STATE_BACKUP_BROWSER;
+                cursorIndex = backupReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, (int)compatibleBackups.size(), cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast),
+                         "Restore cancelled. Save untouched.");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Restoring Backup...",
+                                "Writing 7 files & verifying SHA-256...", false);
+                TxResult tx = restoreFromBackup(storagePaths, activeSrc,
+                                                summary.detectedRegion, selectedBackup);
+                if (tx.ok) {
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_SUMMARY;
+                        cursorIndex = summaryReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Restored & verified 7/7 SHA-256!");
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_BACKUP_BROWSER;
+                    cursorIndex = backupReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, (int)compatibleBackups.size(), cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
         } else if (state == STATE_PARTY_LIST) {
             adjustListNav(kDown, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
             if (kDown & KEY_B) {
                 state = STATE_SUMMARY;
                 cursorIndex = summaryReturnCursor;
                 scrollOffset = 0;
-                adjustListNav(0, 10, cursorIndex, scrollOffset);
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
             }
         } else if (state == STATE_FILE_DETAILS) {
             adjustListNav(kDown, MIITOPIA_FILE_COUNT, cursorIndex, scrollOffset);
@@ -243,7 +445,7 @@ int main(int argc, char** argv) {
                 state = STATE_SUMMARY;
                 cursorIndex = summaryReturnCursor;
                 scrollOffset = 0;
-                adjustListNav(0, 10, cursorIndex, scrollOffset);
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
             }
         } else if (state == STATE_REFUSED) {
             if ((kDown & KEY_A) && sources.size() > 1) {
@@ -254,7 +456,7 @@ int main(int argc, char** argv) {
                 state = STATE_SOURCE_PICKER;
             } else if ((kDown & KEY_X) && hasRawAttempt && selectedSourceIdx >= 0) {
                 std::string report = formatInspectReport(sources[selectedSourceIdx], currentRaw, summary);
-                bool logged = writeInspectLog(INSPECT_LOG_PATH, report);
+                bool logged = writeInspectLog(storagePaths.inspectLogPath.c_str(), report);
                 snprintf(statusToast, sizeof(statusToast), "%s",
                          logged ? "Wrote sdmc:/3ds/mtse/inspect_log.txt"
                                 : "Failed to write inspect_log.txt");
@@ -268,20 +470,65 @@ int main(int argc, char** argv) {
         C2D_TextBufClear(ui.bottomBuf);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
-        char statusBanner[96] = "Milestone 1: Read-Only Mode (No Save Writes)";
+        char statusBanner[96] = "Milestone 2: Backup & Restore";
         char bottomHint[256] = "";
 
-        if (state == STATE_REFUSED) {
+        if (state == STATE_RECOVERY) {
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                rows.push_back(r);
+            };
+            pushInfo("Target Save",
+                     pendingTx.target.displayLabel[0] ? pendingTx.target.displayLabel : "Unknown",
+                     Theme::colHeader());
+            pushInfo("Region", getRegionCode(pendingTx.region), 0);
+            pushInfo("Operation", pendingTx.operation[0] ? pendingTx.operation : "UNKNOWN", 0);
+
+            char matchBuf[48];
+            if (!pendingTx.parseOk) {
+                snprintf(matchBuf, sizeof(matchBuf), "Journal Unreadable");
+            } else if (pendingTx.diagnosis == RECOVERY_ORPHAN_TEMP_FILES) {
+                snprintf(matchBuf, sizeof(matchBuf), "7/7 Valid (Temp Leftover)");
+            } else {
+                snprintf(matchBuf, sizeof(matchBuf), "Pre %d/7 | Post %d/7",
+                         pendingTx.matchesPreCount, pendingTx.matchesPostCount);
+            }
+            pushInfo("Target Status", matchBuf,
+                     (pendingTx.diagnosis == RECOVERY_PARTIAL_MISMATCH)
+                         ? Theme::colCrimson() : Theme::colOkGreen());
+
+            pushInfo("Backup Check",
+                     pendingTx.backupValid ? "Verified 7/7 SHA-256" : "None / Unavailable",
+                     pendingTx.backupValid ? Theme::colOkGreen() : Theme::colCrimson());
+
+            bool isAlert = (pendingTx.diagnosis == RECOVERY_PARTIAL_MISMATCH);
+            drawTopDetailCardFrame(ui, "Startup Recovery Check",
+                                   isAlert ? "Interrupted Write Detected" : "Recovery Journal Found",
+                                   isAlert, getRegionCode(pendingTx.region),
+                                   getSourceTag(pendingTx.target.type),
+                                   false, rows, pendingTx.summaryMessage);
+
+            snprintf(statusBanner, sizeof(statusBanner), "Recovery Required Before Editing");
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "%s%s[START] Exit (Keep Journal)\n"
+                     "Journal: sdmc:/3ds/mtse/pending_tx.txt",
+                     pendingTx.backupValid ? "[A] Restore Verified Backup\n" : "",
+                     canClearPendingTx(pendingTx) ? "[X] Clear Journal / Temp Files\n" : "");
+        } else if (state == STATE_REFUSED) {
             char srcDesc[192] = "";
             if (selectedSourceIdx >= 0 && selectedSourceIdx < (int)sources.size()) {
                 snprintf(srcDesc, sizeof(srcDesc), "Target: %s (%s)",
                          sources[selectedSourceIdx].displayLabel,
                          sources[selectedSourceIdx].subLabel);
             }
-            drawTopRefusalFrame(ui, "Miitopia Save Inspector", srcDesc, summary.refusalReason);
+            drawTopRefusalFrame(ui, "Miitopia Save Editor", srcDesc, summary.refusalReason);
             snprintf(bottomHint, sizeof(bottomHint),
                      "%s%s[Y] Rescan Saves   [START] Exit\n"
-                     "Milestone 1 is strictly read-only.",
+                     "Unidentified saves are never written.",
                      (sources.size() > 1) ? "[A] Switch Save   " : "",
                      hasRawAttempt ? "[X] Write Inspect Log\n" : "");
         } else if (state == STATE_SOURCE_PICKER) {
@@ -296,9 +543,9 @@ int main(int argc, char** argv) {
             drawTopListFrame(ui, "Select Miitopia Save Source", nullptr, nullptr, true,
                              rows, cursorIndex, scrollOffset);
             snprintf(statusBanner, sizeof(statusBanner),
-                     "Found %zu save source(s) - Read-Only", sources.size());
+                     "Found %zu save source(s)", sources.size());
             snprintf(bottomHint, sizeof(bottomHint),
-                     "[Up/Down] Choose Save   [A] Inspect\n"
+                     "[Up/Down] Choose Save   [A] Open\n"
                      "[Y] Rescan   [START] Exit");
         } else if (state == STATE_SUMMARY) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
@@ -340,6 +587,20 @@ int main(int argc, char** argv) {
                      summary.candiesAboveGameCap ? " (>cap)" : "");
             pushRow("MP Candies", valBuf, 0);
 
+            if (backupCountForSource > 0) {
+                snprintf(valBuf, sizeof(valBuf), "%d saved", backupCountForSource);
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "None yet");
+            }
+            pushRow("Back Up Save Now", valBuf, Theme::colOkGreen());
+
+            if (!summary.regionWriteSupported) {
+                pushRow("Restore from Backup", "JP Read-Only", Theme::colBadgeRo());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "%zu avail >", compatibleBackups.size());
+                pushRow("Restore from Backup", valBuf, Theme::colHeader());
+            }
+
             snprintf(valBuf, sizeof(valBuf), "%d / %d Miis >",
                      summary.occupiedPartyCount, MIITOPIA_PARTY_SLOTS);
             pushRow("Party Summary (Read-Only)", valBuf, Theme::colHeader());
@@ -353,15 +614,94 @@ int main(int argc, char** argv) {
             drawTopListFrame(ui, "Miitopia Save Summary",
                              getRegionCode(summary.detectedRegion),
                              getSourceTag(activeSrc.type),
-                             true,
+                             !summary.regionWriteSupported,
                              rows, cursorIndex, scrollOffset);
 
-            snprintf(statusBanner, sizeof(statusBanner), "%.72s", summary.readOnlyNotice);
+            snprintf(statusBanner, sizeof(statusBanner), "%s",
+                     summary.regionWriteSupported
+                         ? "Milestone 2: Backup & Restore"
+                         : "JP Save: Read-Only Mode in v1");
             snprintf(bottomHint, sizeof(bottomHint),
                      "Active: %s\n"
-                     "[A] Open / Export Log   [Y] Rescan\n"
-                     "[START] Exit (Read-Only Mode)",
+                     "[A] Open / Backup / Restore   [Y] Rescan\n"
+                     "[START] Exit",
                      activeSrc.displayLabel);
+        } else if (state == STATE_BACKUP_BROWSER) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            if (compatibleBackups.empty()) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "(No verified backups for %s)",
+                         getRegionCode(summary.detectedRegion));
+                snprintf(r.value, sizeof(r.value), "-");
+                r.valueColor = Theme::colTextMuted();
+                rows.push_back(r);
+            } else {
+                for (size_t i = 0; i < compatibleBackups.size(); i++) {
+                    const BackupRecord& br = compatibleBackups[i];
+                    char tsDisp[32];
+                    formatTimestampDisplay(br.timestamp, tsDisp, sizeof(tsDisp));
+                    UIRow r;
+                    snprintf(r.label, sizeof(r.label), "%s%s",
+                             br.isInitial ? "[INIT] " : "", tsDisp);
+                    snprintf(r.value, sizeof(r.value), "%.22s", br.sourceKey.c_str());
+                    r.valueColor = br.isInitial ? Theme::colOkGreen() : Theme::colHeader();
+                    rows.push_back(r);
+                }
+            }
+            drawTopListFrame(ui, "Select Backup to Restore",
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+            if (incompleteBackupCount > 0) {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "%zu verified (%d incomplete skipped)",
+                         compatibleBackups.size(), incompleteBackupCount);
+            } else {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "%zu verified backup(s) (newest first)",
+                         compatibleBackups.size());
+            }
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "Target: %s\n"
+                     "[A] Verify SHA-256 & Review   [B] Back\n"
+                     "Backups stay in sdmc:/3ds/mtse/backups/",
+                     activeSrc.displayLabel);
+        } else if (state == STATE_CONFIRM_RESTORE) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            char tsDisp[32];
+            formatTimestampDisplay(selectedBackup.timestamp, tsDisp, sizeof(tsDisp));
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                rows.push_back(r);
+            };
+            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader());
+            pushInfo("Backup Time", tsDisp, 0);
+            pushInfo("Backup Tag", selectedBackup.isInitial ? "INITIAL" : "Snapshot",
+                     selectedBackup.isInitial ? Theme::colOkGreen() : Theme::colHeader());
+            char folderShort[48];
+            snprintf(folderShort, sizeof(folderShort), "%.30s", selectedBackup.folderName.c_str());
+            pushInfo("Backup Folder", folderShort, 0);
+            pushInfo("Backup SHA-256", "7/7 Files Verified", Theme::colOkGreen());
+            pushInfo("Action", "Overwrite 7 files & verify", Theme::colCrimson());
+
+            drawTopDetailCardFrame(ui, "Confirm 7-File Restore",
+                                   "Overwrite Target Save?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write all 7 files and verify 7/7 SHA-256 hashes. "
+                                   "Press [B] to cancel with zero changes.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm Before Overwriting Save");
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm 7-File Restore\n"
+                     "[B] Cancel (Leaves Save Byte-Identical)\n"
+                     "[START] Exit");
         } else if (state == STATE_PARTY_LIST) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
             std::vector<UIRow> rows;
@@ -423,7 +763,8 @@ int main(int argc, char** argv) {
         }
 
         TouchButton bBtns[5];
-        int bBtnCount = buildTouchButtons(state, sources.size() > 1, hasRawAttempt, bBtns);
+        int bBtnCount = buildTouchButtons(state, sources.size() > 1, hasRawAttempt,
+                                          pendingTx, bBtns);
         drawBottomFrame(ui, statusBanner, bottomHint, statusToast, bBtns, bBtnCount);
         C3D_FrameEnd(0);
     }

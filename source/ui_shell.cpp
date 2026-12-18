@@ -117,7 +117,36 @@ static void drawTopHeaderBar(UIShellContext& ctx,
     }
 }
 
-void renderBusyFrame(UIShellContext& ctx, const char* title, const char* subtitle) {
+static void wrapTextBlock(const char* input, char* outBuf, size_t outSize, size_t softLimit, size_t hardLimit) {
+    if (!outBuf || outSize == 0) return;
+    outBuf[0] = '\0';
+    if (!input) return;
+
+    size_t outPos = 0;
+    size_t lineLen = 0;
+    for (size_t i = 0; input[i] != '\0' && outPos + 2 < outSize; i++) {
+        char c = input[i];
+        if (c == '\n') {
+            outBuf[outPos++] = '\n';
+            lineLen = 0;
+            continue;
+        }
+        if (lineLen >= softLimit && c == ' ') {
+            outBuf[outPos++] = '\n';
+            lineLen = 0;
+            continue;
+        }
+        if (lineLen >= hardLimit) {
+            outBuf[outPos++] = '\n';
+            lineLen = 0;
+        }
+        outBuf[outPos++] = c;
+        lineLen++;
+    }
+    outBuf[outPos] = '\0';
+}
+
+void renderBusyFrame(UIShellContext& ctx, const char* title, const char* subtitle, bool readOnlyBadge) {
     if (!ctx.topTarget || !ctx.bottomTarget || !ctx.topBuf || !ctx.bottomBuf) return;
 
     C2D_TextBufClear(ctx.topBuf);
@@ -126,7 +155,7 @@ void renderBusyFrame(UIShellContext& ctx, const char* title, const char* subtitl
 
     C2D_TargetClear(ctx.topTarget, Theme::colBgTop());
     C2D_SceneBegin(ctx.topTarget);
-    drawTopHeaderBar(ctx, title ? title : "Working...", nullptr, nullptr, true);
+    drawTopHeaderBar(ctx, title ? title : "Working...", nullptr, nullptr, readOnlyBadge);
     drawPanel(28.0f, 64.0f, 344.0f, 110.0f, 0.30f, Theme::colCard(), Theme::colGold());
     drawTextShadowed(ctx.topBuf, subtitle ? subtitle : "Please wait...",
                      46.0f, 102.0f, 0.44f, 0.44f,
@@ -195,6 +224,53 @@ void drawTopListFrame(UIShellContext& ctx,
     }
 }
 
+void drawTopDetailCardFrame(UIShellContext& ctx,
+                            const char* headerTitle,
+                            const char* cardTitle,
+                            bool alertCrimson,
+                            const char* regionBadge,
+                            const char* sourceBadge,
+                            bool readOnlyBadge,
+                            const std::vector<UIRow>& infoRows,
+                            const char* footerNote) {
+    C2D_TargetClear(ctx.topTarget, Theme::colBgTop());
+    C2D_SceneBegin(ctx.topTarget);
+
+    drawTopHeaderBar(ctx, headerTitle, regionBadge, sourceBadge, readOnlyBadge);
+
+    u32 cardBg = alertCrimson ? Theme::colErrorBg() : Theme::colCard();
+    u32 accent = alertCrimson ? Theme::colCrimson() : Theme::colHeader();
+    u32 border = alertCrimson ? Theme::colCrimson() : Theme::colGold();
+    drawPanel(14.0f, 38.0f, 372.0f, 192.0f, 0.30f, cardBg, border);
+    C2D_DrawRectSolid(14.0f, 38.0f, 0.36f, 372.0f, 22.0f, accent);
+    drawTextShadowed(ctx.topBuf, cardTitle ? cardTitle : "Details",
+                     24.0f, 41.0f, 0.43f, 0.43f,
+                     Theme::colTextLight(), Theme::colShadowDk());
+
+    int shown = (int)infoRows.size();
+    if (shown > 6) shown = 6;
+    for (int i = 0; i < shown; i++) {
+        float ry = 65.0f + (float)(i * 19);
+        drawPanel(22.0f, ry, 356.0f, 17.0f, 0.33f, Theme::colCard(), Theme::colCardBorder());
+        drawTextShadowed(ctx.topBuf, infoRows[i].label, 28.0f, ry + 1.0f, 0.38f, 0.38f,
+                         Theme::colTextMuted(), Theme::colShadowLt());
+        if (infoRows[i].value[0] != '\0') {
+            u32 valCol = (infoRows[i].valueColor != 0) ? infoRows[i].valueColor : Theme::colTextDark();
+            drawTextRight(ctx.topBuf, infoRows[i].value, 372.0f, ry + 1.0f, 0.38f, 0.38f,
+                          valCol, Theme::colShadowLt());
+        }
+    }
+
+    if (footerNote && footerNote[0] != '\0') {
+        char wrapped[320];
+        wrapTextBlock(footerNote, wrapped, sizeof(wrapped), 48, 54);
+        float noteY = 66.0f + (float)(shown * 19) + 4.0f;
+        if (noteY > 184.0f) noteY = 184.0f;
+        drawTextShadowed(ctx.topBuf, wrapped, 24.0f, noteY, 0.37f, 0.37f,
+                         Theme::colTextDark(), Theme::colShadowLt());
+    }
+}
+
 void drawTopRefusalFrame(UIShellContext& ctx,
                          const char* headerTitle,
                          const char* sourceText,
@@ -213,33 +289,8 @@ void drawTopRefusalFrame(UIShellContext& ctx,
                          Theme::colTextMuted(), Theme::colShadowLt());
     }
 
-    // Simple word-wrap across up to 5 lines so long refusal reasons stay inside the card
     char wrapped[320];
-    memset(wrapped, 0, sizeof(wrapped));
-    if (reasonText) {
-        size_t outPos = 0;
-        size_t lineLen = 0;
-        for (size_t i = 0; reasonText[i] != '\0' && outPos + 2 < sizeof(wrapped); i++) {
-            char c = reasonText[i];
-            if (c == '\n') {
-                wrapped[outPos++] = '\n';
-                lineLen = 0;
-                continue;
-            }
-            if (lineLen >= 42 && c == ' ') {
-                wrapped[outPos++] = '\n';
-                lineLen = 0;
-                continue;
-            }
-            if (lineLen >= 48) {
-                wrapped[outPos++] = '\n';
-                lineLen = 0;
-            }
-            wrapped[outPos++] = c;
-            lineLen++;
-        }
-        wrapped[outPos] = '\0';
-    }
+    wrapTextBlock(reasonText, wrapped, sizeof(wrapped), 42, 48);
 
     drawTextShadowed(ctx.topBuf, wrapped, 28.0f, 102.0f, 0.42f, 0.42f,
                      Theme::colTextDark(), Theme::colShadowLt());
@@ -258,7 +309,7 @@ void drawBottomFrame(UIShellContext& ctx,
     drawPanel(12.0f, 10.0f, 296.0f, 42.0f, 0.28f, Theme::colHeader(), Theme::colGold());
     drawTextShadowed(ctx.bottomBuf, "Miitopia 3DS Save Editor", 52.0f, 15.0f, 0.48f, 0.48f,
                      Theme::colTextLight(), Theme::colShadowDk());
-    drawTextShadowed(ctx.bottomBuf, statusTitle ? statusTitle : "Milestone 1: Read-Only Mode",
+    drawTextShadowed(ctx.bottomBuf, statusTitle ? statusTitle : "Milestone 2: Backup & Restore",
                      24.0f, 34.0f, 0.36f, 0.36f,
                      Theme::colRowSel(), Theme::colShadowDk());
 

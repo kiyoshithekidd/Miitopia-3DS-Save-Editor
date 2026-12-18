@@ -4,23 +4,26 @@ On-device save editor for *Miitopia* on the **Nintendo 3DS** (not Nintendo Switc
 
 ## Status
 
-**Milestone 1 (Read-Only Inspector) implemented** ([`#1`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/1), [`#2`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2), [`#3`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [`#4`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4), [`#12`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)).
-No public write release exists yet. Milestone 1 is strictly read-only and does not write to any save file or save archive.
+- **Milestone 1 (Read-Only Inspector) merged to `main`** ([`#1`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/1), [`#2`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2), [`#3`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [`#4`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4), [`#12`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)) and verified on real 3DS hardware (1-party Checkpoint save, 3-party Checkpoint save, and live US SD digital save).
+- **Milestone 2 (Backup, Restore & Recovery) implemented** ([`#5`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/5), [`#6`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/6), [`#7`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/7)). Resource editing unlocks in Milestone 3 once M2 backup and restore are proven on device.
 
 > [!IMPORTANT]
 > This editor is for **Nintendo 3DS** *Miitopia* only (`00040000001B4E00` US, `00040000001B4F00` EU, `0004000000178800` JP). Nintendo Switch *Miitopia* uses a different save format and is not supported.
 
-## Planned v1 Scope and Safety Design
+## Features and Safety Design
 
 *Miitopia* on 3DS splits its save across 7 files (`common.sav`, `hero.sav`, `quest.sav`, `cottage.sav`, `event_flag`, `map_flag`, `stage_flag`). Out-of-sync files can make the game delete the save, so v1 puts safety ahead of features:
 
 - **Multi-source discovery & Save Source Picker ([#2](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/2)):** Probes Cartridge, SD Digital, Checkpoint folders (`sdmc:/3ds/Checkpoint/saves/0x01B4E*`, `0x01B4F*`, `0x01788*`, skipping Demo/Casting folders), and `sdmc:/3ds/mtse/test_save/`.
 - **4-gate save validation & refusal ([#3](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/3), [#12](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/12)):** Requires all 7 files, verifies `common.sav`/`hero.sav`/`quest.sav`/`cottage.sav` headers (including `0..10` early-game party counts), checks IEEE CRC32 and entry counts on `event_flag`/`map_flag`/`stage_flag`, cross-checks US/EU (`0x398`) vs JP (`0x378`) layout, and refuses mismatched or unidentified saves. JP saves open read-only in v1 until verified on a real JP save.
 - **Read-only Summary & Diagnostic Log ([#4](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/4)):** Displays Gold, Game Tickets, HP Bananas, MP Candies, read-only Party Summary (`hero.sav` 10 slots), 7-file sizes/headers, and writes `sdmc:/3ds/mtse/inspect_log.txt`.
+- **Whole-folder timestamped backups ([#5](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/5)):** Copies all 7 files into `sdmc:/3ds/mtse/backups/<source>_<YYYYMMDD_HHMMSS>/`, verifies every copied file against its SHA-256 hash, tags the first backup for a source as `INITIAL`, and writes `manifest.txt` with `complete=1` last. Backups are never auto-deleted.
+- **In-app Backup Browser & verified 7-file Restore ([#6](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/6)):** Lists `complete=1` compatible backups newest-first (strictly matching region, JP read-only), verifies all 7 backup SHA-256 hashes before touching the target, shows a Confirm Restore card (Cancel leaves every file untouched), writes all 7 files, and re-reads all 7 target files to prove 7/7 SHA-256 match.
+- **Transactional multi-file writer & startup recovery ([#7](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/7)):** Writes `sdmc:/3ds/mtse/pending_tx.txt` before modifying any save. Checkpoint and `test_save` folders use staged `.mtse.tmp` / `.mtse.prev` atomic swaps with rollback; live Cartridge/SD Digital archives write all 7 files before a single `ARCHIVE_ACTION_COMMIT_SAVE_DATA`. On launch, leftover `pending_tx.txt` or temp files open a Startup Recovery screen comparing target files against pre-edit and post-edit SHA-256 hashes.
 - **Upcoming milestones:**
-  - **M2 ([#5](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/5)-[#7](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/7)):** Whole-folder timestamped backup with SHA-256 manifest, in-app verified 7-file restore, and crash recovery journal.
   - **M3 ([#8](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/8)):** Staged resource edits in `common.sav` only (Gold `0..999,999`, Game Tickets `0..999`, HP Bananas `0..999`, MP Candies `0..999`) with Confirm and byte-identical Cancel. `hero.sav` remains read-only in v1.
   - **M4 ([#9](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/9)-[#10](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/10)):** Expanded host tests, original Warm Miitopia Inn UI artwork, `.cia` packaging, and live-save QA.
+  - **Post-v1 notes ([#13](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/13)):** Verified Grub, Sprinkle (Salt Shaker), and Equipment offset notes saved for v2.
 
 ## Building and Testing on Windows (No WSL)
 
@@ -45,21 +48,25 @@ Requires [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed to `C
 ├── Makefile / build.bat        # Host test runner and 3DS .3dsx build
 ├── include/
 │   ├── platform_types.h        # HOST_TEST vs libctru typedefs
+│   ├── sha256.h                # Dependency-free FIPS 180-4 SHA-256 helpers
 │   ├── miitopia_save.h         # Constants, 4-gate validator, parser, inspect log
-│   ├── save_backend.h          # Read-only archive, Checkpoint, and test_save discovery
+│   ├── save_backend.h          # Archive/Checkpoint/test_save I/O and atomic swaps
+│   ├── backup_manager.h        # Backups, SHA-256 manifests, restore, crash recovery
 │   └── ui_shell.h              # Programmatic Warm Miitopia Inn Citro2D UI shell
 ├── source/
-│   ├── main.cpp                # M1 read-only screen state machine
+│   ├── main.cpp                # App state machine (Summary, Backup, Restore, Recovery)
+│   ├── sha256.cpp
 │   ├── miitopia_save.cpp
 │   ├── save_backend.cpp
+│   ├── backup_manager.cpp
 │   └── ui_shell.cpp
 └── tests/
-    └── test_miitopia_save.cpp  # Native host unit tests
+    └── test_miitopia_save.cpp  # Native host unit tests (M1 + M2)
 ```
 
 ## Save Safety
 
-Save editing always carries risk. Even though Milestone 1 is strictly read-only, keep an independent **Checkpoint** backup of your Miitopia save before testing any homebrew.
+Save editing always carries risk. Even with built-in SHA-256 backups, keep an independent **Checkpoint** backup of your Miitopia save and test restore on a Checkpoint copy before touching a live save.
 
 ## Credits and License
 

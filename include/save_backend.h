@@ -27,3 +27,21 @@ bool loadRawSaveFromDir(const char* dirPath, RawSaveFolder& outRaw);
 bool loadRawSaveFolder(const SaveSourceInfo& src, RawSaveFolder& outRaw);
 
 bool writeInspectLog(const char* outPath, const std::string& content);
+
+bool ensureDirTree(const std::string& dirPath);
+bool writeWholeFileAndVerifySha256(const std::string& path,
+                                    const std::vector<u8>& data,
+                                    const char expectedHex[65]);
+
+bool dirHasLeftoverMtseTempFiles(const std::string& dirPath, bool& outHasTmp, bool& outHasPrev);
+void cleanupMtseTempFilesInDir(const std::string& dirPath, bool removeTmp, bool removePrev);
+
+bool writeRawSaveToDirAtomic(const char* dirPath,
+                             const RawSaveFolder& newRaw,
+                             const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
+                             std::string& outError);
+
+bool writeRawSaveFolderTransactional(const SaveSourceInfo& target,
+                                     const RawSaveFolder& newRaw,
+                                     const char expectedPostSha256[MIITOPIA_FILE_COUNT][65],
+                                     std::string& outError);
