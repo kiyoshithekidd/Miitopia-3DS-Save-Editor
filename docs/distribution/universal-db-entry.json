@@ -1,0 +1,27 @@
+{
+  "title": "Miitopia 3DS Save Editor",
+  "author": "kiyoshithekidd",
+  "description": "Safe on-device save editor for Miitopia on Nintendo 3DS with automatic SHA-256 backups and in-app restore.",
+  "category": "utility",
+  "systems": [
+    "3DS"
+  ],
+  "license": "mit",
+  "github": "kiyoshithekidd/Miitopia-3DS-Save-Editor",
+  "icon": "https://raw.githubusercontent.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/main/icon.png",
+  "screenshots": [
+    "https://raw.githubusercontent.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/main/docs/screenshots/summary.png",
+    "https://raw.githubusercontent.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/main/docs/screenshots/edit_resource.png",
+    "https://raw.githubusercontent.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/main/docs/screenshots/confirm_edit.png"
+  ],
+  "downloads": {
+    "Miitopia_3DS_SaveEditor.3dsx": {
+      "url": "https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/releases/latest/download/Miitopia_3DS_SaveEditor.3dsx",
+      "type": "3dsx"
+    },
+    "Miitopia_3DS_SaveEditor.cia": {
+      "url": "https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/releases/latest/download/Miitopia_3DS_SaveEditor.cia",
+      "type": "cia"
+    }
+  }
+}

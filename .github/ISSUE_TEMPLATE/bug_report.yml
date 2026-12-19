@@ -1,0 +1,95 @@
+name: Bug Report
+description: Report a problem, refusal error, or unexpected behavior on Nintendo 3DS
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! This editor is for **Nintendo 3DS *Miitopia* only** (not Nintendo Switch).
+        Please fill out the details below so we can triage quickly. **Do not upload your private save files unless asked** — `inspect_log.txt` has everything needed for initial diagnosis.
+
+  - type: input
+    id: editor_version
+    attributes:
+      label: Editor Version
+      description: Which release or commit are you running? (e.g., v1.0.0)
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build_format
+    attributes:
+      label: Build Format
+      options:
+        - ".3dsx (Homebrew Launcher)"
+        - ".cia (HOME Menu via FBI)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: region
+    attributes:
+      label: Game Region
+      description: Which 3DS region of Miitopia is the save from?
+      options:
+        - "US (00040000001B4E00)"
+        - "EU (00040000001B4F00)"
+        - "JP (0004000000178800)"
+        - "Unknown / Not sure"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: save_source
+    attributes:
+      label: Save Source
+      description: Which save source did you select inside the editor?
+      options:
+        - "SD Digital (installed title)"
+        - "Cartridge"
+        - "Checkpoint folder (sdmc:/3ds/Checkpoint/saves/...)"
+        - "test_save folder (sdmc:/3ds/mtse/test_save/)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the screen, error message, or unexpected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step actions leading up to the issue.
+      placeholder: |
+        1. Open editor and select SD Digital save
+        2. Select Gold and change value to ...
+        3. Press A to confirm...
+    validations:
+      required: true
+
+  - type: textarea
+    id: inspect_log
+    attributes:
+      label: inspect_log.txt
+      description: |
+        Copy and paste the contents of `sdmc:/3ds/mtse/inspect_log.txt` (generated automatically when opening a save, or via "Write Inspect Log" / "Log SD").
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: safety_checks
+    attributes:
+      label: Confirmations
+      options:
+        - label: I am using Nintendo 3DS Miitopia (not Nintendo Switch).
+          required: true
+        - label: I have checked that I have an up-to-date Checkpoint or MTSE backup.
+          required: false

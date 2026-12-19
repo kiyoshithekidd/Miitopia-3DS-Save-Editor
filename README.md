@@ -99,6 +99,13 @@ Requires [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed to `C
 
 Save editing always carries risk. Even with automatic SHA-256 backups, keep an independent **Checkpoint** backup of your Miitopia save and test edits on a Checkpoint copy before touching a live save.
 
+## Troubleshooting & Bug Reports
+
+- **Inspect log (`sdmc:/3ds/mtse/inspect_log.txt`):** Written automatically whenever you open a save (or on demand via **Write Inspect Log** / **Log SD** on a refused save). Attach this file when filing a [Bug Report](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/new/choose) — it includes 7-file sizes, headers, detected region, and refusal reasons without exposing your save files.
+- **Restoring a backup:** Open the editor, select your save source, choose **Restore Backup**, and pick a verified (`complete=1`) timestamped backup from `sdmc:/3ds/mtse/backups/`.
+- **Interrupted write / crash recovery:** If the 3DS powered off mid-write, relaunch the editor. It automatically detects `sdmc:/3ds/mtse/pending_tx.txt` and opens the **Startup Recovery** screen to restore your pre-edit backup safely.
+- **Japanese saves:** JP saves (`0004000000178800`) intentionally open **read-only** in v1.x until the JP layout is verified on real hardware (tracked in [`#31`](https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/issues/31)).
+
 ## Credits and License
 
 - Save structure offsets, file headers, job IDs, and the 50-level EXP threshold table were learned from [Brionjv/Miitopia-Save-Editor](https://github.com/Brionjv/Miitopia-Save-Editor) (MIT License, Copyright (c) 2017 Brionjv). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
