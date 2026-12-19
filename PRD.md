@@ -1,6 +1,6 @@
 # Miitopia 3DS Save Editor: v1 PRD
 
-Status: draft for planning. No release yet.
+Status: shipped (`v1.0.0`, verified on real 3DS hardware).
 Main persona: The Builder-Player (see PERSONAS.md). When a scope choice is unclear, his needs win.
 
 ## Problem
