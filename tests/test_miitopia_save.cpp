@@ -2,6 +2,7 @@
 #include "miitopia_save.h"
 #include "save_backend.h"
 #include "sha256.h"
+#include "ui_shell.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -1118,6 +1119,445 @@ static void testEarlyGameLayoutResourceEditRoundTrip() {
     printf("[PASS] testEarlyGameLayoutResourceEditRoundTrip\n");
 }
 
+static void testFullLevelTableAndAllJobs() {
+    static const u32 EXPECTED_EXP[50] = {
+        0u,       10u,      50u,      150u,     340u,
+        650u,     1140u,    1870u,    2920u,    4390u,
+        6390u,    9060u,    12570u,   17120u,   22920u,
+        30230u,   39340u,   50580u,   64320u,   80960u,
+        100960u,  124820u,  153090u,  186360u,  225300u,
+        270610u,  315920u,  361230u,  406540u,  451850u,
+        497160u,  545590u,  599690u,  659900u,  726690u,
+        800540u,  881950u,  971440u,  1069540u, 1176790u,
+        1293750u, 1420990u, 1559090u, 1708640u, 1870250u,
+        2044530u, 2232090u, 2448870u, 2698120u, 2983350u
+    };
+
+    assert(expToLevel(0u) == 1);
+    for (int i = 1; i < 50; i++) {
+        assert(expToLevel(EXPECTED_EXP[i] - 1u) == (u8)i);
+        assert(expToLevel(EXPECTED_EXP[i]) == (u8)(i + 1));
+    }
+    assert(expToLevel(MIITOPIA_MAX_EXP + 50000u) == 50);
+    assert(expToLevel(0xFFFFFFFFu) == 50);
+
+    static const char* const EXPECTED_JOBS[15] = {
+        "Warrior", "Mage", "Cleric", "Thief", "Pop Star (M)",
+        "Pop Star (F)", "Vampire", "Chef", "Tank", "Imp",
+        "Princess", "Flower", "Scientist", "Cat", "Elf"
+    };
+    static const int EXPECTED_EXP_IDX[15] = {
+        0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+    };
+    for (int j = 0; j < 15; j++) {
+        assert(strcmp(getJobName((u8)j), EXPECTED_JOBS[j]) == 0);
+        assert(jobIdToExpIndex((u8)j) == EXPECTED_EXP_IDX[j]);
+    }
+    assert(jobIdToExpIndex(4) == jobIdToExpIndex(5));
+    assert(strcmp(getJobName(0xFFu), "Traveler") == 0);
+    assert(jobIdToExpIndex(0xFFu) == -1);
+    for (int j = 15; j < 255; j++) {
+        assert(strcmp(getJobName((u8)j), "Unknown") == 0);
+        assert(jobIdToExpIndex((u8)j) == -1);
+    }
+    printf("[PASS] testFullLevelTableAndAllJobs\n");
+}
+
+static void testUtf16LeMultiByteAndFormatting() {
+    char out[32];
+
+    // ASCII with embedded null terminator
+    const u8 ascii[] = {'H', 0, 'e', 0, 'r', 0, 'o', 0, 0, 0, 'X', 0};
+    utf16leToUtf8(out, sizeof(out), ascii, 6);
+    assert(strcmp(out, "Hero") == 0);
+
+    // 2-byte accented Latin (U+00E9 = e-acute)
+    const u8 latin2[] = {0x43, 0x00, 0x61, 0x00, 0x66, 0x00, 0xE9, 0x00, 0x00, 0x00};
+    utf16leToUtf8(out, sizeof(out), latin2, 5);
+    assert(strcmp(out, "Caf\xC3\xA9") == 0);
+
+    // 3-byte Japanese katakana + kanji (U+30DF, U+52C7)
+    const u8 jp3[] = {0xDF, 0x30, 0xC7, 0x52, 0x00, 0x00};
+    utf16leToUtf8(out, sizeof(out), jp3, 3);
+    assert(strcmp(out, "\xE3\x83\x9F\xE5\x8B\x87") == 0);
+
+    // Tight truncation must never split a multi-byte UTF-8 sequence.
+    char tiny3[3];
+    utf16leToUtf8(tiny3, sizeof(tiny3), jp3, 2);
+    assert(strcmp(tiny3, "") == 0);
+
+    const u8 mix23[] = {0xE9, 0x00, 0xDF, 0x30};
+    char tiny4[4];
+    utf16leToUtf8(tiny4, sizeof(tiny4), mix23, 2);
+    assert(strcmp(tiny4, "\xC3\xA9") == 0);
+
+    // formatUintWithCommas edge cases and small buffer fallback.
+    char num[24];
+    formatUintWithCommas(0u, num, sizeof(num));
+    assert(strcmp(num, "0") == 0);
+    formatUintWithCommas(999u, num, sizeof(num));
+    assert(strcmp(num, "999") == 0);
+    formatUintWithCommas(1000u, num, sizeof(num));
+    assert(strcmp(num, "1,000") == 0);
+    formatUintWithCommas(999999u, num, sizeof(num));
+    assert(strcmp(num, "999,999") == 0);
+    formatUintWithCommas(4294967295u, num, sizeof(num));
+    assert(strcmp(num, "4,294,967,295") == 0);
+
+    char smallNum[6];
+    formatUintWithCommas(1000000u, smallNum, sizeof(smallNum));
+    assert(strlen(smallNum) < sizeof(smallNum));
+    assert(strcmp(smallNum, "10000") == 0);
+    printf("[PASS] testUtf16LeMultiByteAndFormatting\n");
+}
+
+static void testCheckpointDiscoveryAndDemoExclusionEdgeCases() {
+    std::string root = "/tmp/mtse_test_m4_disc_" + std::to_string((long)getpid());
+    rmRf(root);
+    std::string chkRoot = root + "/Checkpoint/saves";
+    RawSaveFolder westRaw = makeSyntheticSave(false);
+    RawSaveFolder jpRaw = makeSyntheticSave(true);
+
+    // Valid title folder naming variations.
+    writeSaveFolderToDisk(chkRoot + "/01B4E_Miitopia/s1", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01b4f_eu/s2", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01788_jp/s3", jpRaw);
+
+    // Excluded variants: uppercase DEMO/CASTING, unrelated title, stray file.
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E MIITOPIA DEMO/slot1", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x01B4E CASTING CALL/slot1", westRaw);
+    writeSaveFolderToDisk(chkRoot + "/0x008C3 Tomodachi Life/slot1", westRaw);
+    mkdirRecursive(chkRoot);
+    writeTextToFile(chkRoot + "/notes.txt", "stray file");
+
+    std::vector<SaveSourceInfo> found;
+    discoverCheckpointSourcesAt(chkRoot.c_str(), found);
+    assert(found.size() == 3);
+    assert(found[0].hintRegion == REGION_US && strcmp(found[0].subLabel, "s1") == 0);
+    assert(found[1].hintRegion == REGION_JP && strcmp(found[1].subLabel, "s3") == 0);
+    assert(found[2].hintRegion == REGION_EU && strcmp(found[2].subLabel, "s2") == 0);
+
+    // Empty test_save folder must yield 0 sources.
+    std::string emptyTest = root + "/mtse/test_save";
+    mkdirRecursive(emptyTest);
+    std::vector<SaveSourceInfo> testFound;
+    discoverTestFolderAt(emptyTest.c_str(), testFound);
+    assert(testFound.empty());
+
+    rmRf(root);
+    printf("[PASS] testCheckpointDiscoveryAndDemoExclusionEdgeCases\n");
+}
+
+static void testExpandedRefusalGatesAndTestFolderRegion() {
+    // Corrupted map_flag CRC32
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[5].bytes[10] ^= 0x5Au;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "map_flag") != nullptr);
+        assert(strstr(sum.refusalReason, "CRC32") != nullptr);
+    }
+    // Corrupted stage_flag CRC32
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[6].bytes[10] ^= 0xA5u;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "stage_flag") != nullptr);
+        assert(strstr(sum.refusalReason, "CRC32") != nullptr);
+    }
+    // Truncated cottage.sav, quest.sav, hero.sav
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[3].bytes.resize(4);
+        raw.files[3].size = 4;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "cottage.sav") != nullptr);
+    }
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[2].bytes.resize(4);
+        raw.files[2].size = 4;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "quest.sav") != nullptr);
+    }
+    {
+        RawSaveFolder raw = makeSyntheticSave(false);
+        raw.files[1].bytes.resize(100);
+        raw.files[1].size = 100;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(strstr(sum.refusalReason, "hero.sav") != nullptr);
+    }
+    // Occupied slot with invalid jobId (20)
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 1u);
+        raw.files[1].bytes[0xC6u] = 20u;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+    }
+    // Occupied slot with EXP above MIITOPIA_MAX_EXP
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 1u);
+        writeU32LE(raw.files[1].bytes, 0xD8u, MIITOPIA_MAX_EXP + 1u);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+    }
+    // 0 occupied slots with corrupt non-0/non-0xFF jobId in slot 0
+    {
+        RawSaveFolder raw = makeSyntheticSave(false, 0, 0u);
+        raw.files[1].bytes[0xC6u] = 7u;
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, sum));
+        assert(!sum.valid);
+    }
+    // test_save JP autodetect stays read-only
+    {
+        RawSaveFolder jpRaw = makeSyntheticSave(true, 0, 3u);
+        MiitopiaSaveSummary sum;
+        assert(validateAndParseSave(jpRaw, REGION_UNKNOWN, SOURCE_TEST_FOLDER, sum));
+        assert(sum.detectedRegion == REGION_JP);
+        assert(!sum.regionWriteSupported);
+    }
+    // test_save ambiguous tie (0 occupied slots valid in both layouts)
+    {
+        RawSaveFolder blankRaw = makeSyntheticSave(false, 0, 0u);
+        MiitopiaSaveSummary sum;
+        assert(!validateAndParseSave(blankRaw, REGION_UNKNOWN, SOURCE_TEST_FOLDER, sum));
+        assert(strstr(sum.refusalReason, "Ambiguous") != nullptr);
+    }
+    printf("[PASS] testExpandedRefusalGatesAndTestFolderRegion\n");
+}
+
+static void testCrossRegionRestoreAndBackupSorting() {
+    assert(areRegionsCompatibleForRestore(REGION_US, REGION_US, SOURCE_SD_DIGITAL));
+    assert(areRegionsCompatibleForRestore(REGION_EU, REGION_EU, SOURCE_SD_DIGITAL));
+    assert(!areRegionsCompatibleForRestore(REGION_US, REGION_EU, SOURCE_SD_DIGITAL));
+    assert(!areRegionsCompatibleForRestore(REGION_EU, REGION_US, SOURCE_SD_DIGITAL));
+    assert(!areRegionsCompatibleForRestore(REGION_JP, REGION_US, SOURCE_SD_DIGITAL));
+    assert(!areRegionsCompatibleForRestore(REGION_US, REGION_JP, SOURCE_SD_DIGITAL));
+    assert(!areRegionsCompatibleForRestore(REGION_UNKNOWN, REGION_US, SOURCE_SD_DIGITAL));
+    assert(areRegionsCompatibleForRestore(REGION_US, REGION_US_OR_EU, SOURCE_TEST_FOLDER));
+    assert(areRegionsCompatibleForRestore(REGION_EU, REGION_US_OR_EU, SOURCE_TEST_FOLDER));
+    assert(!areRegionsCompatibleForRestore(REGION_JP, REGION_US_OR_EU, SOURCE_TEST_FOLDER));
+
+    std::string root = "/tmp/mtse_test_m4_xreg_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+
+    SaveSourceInfo cartUs = makeDiskSource(SOURCE_CARTRIDGE, REGION_US, "Cartridge (US)", "c", "");
+    SaveSourceInfo sdEu   = makeDiskSource(SOURCE_SD_DIGITAL, REGION_EU, "SD Digital (EU)", "s", "");
+    SaveSourceInfo chkUs  = makeDiskSource(SOURCE_CHECKPOINT, REGION_US, "Checkpoint (US)", "slot 1.a", root + "/us");
+    SaveSourceInfo testS  = makeDiskSource(SOURCE_TEST_FOLDER, REGION_UNKNOWN, "Test Save Folder", "t", root + "/t");
+    assert(makeSourceKey(cartUs, REGION_US) == "cart_US");
+    assert(makeSourceKey(sdEu, REGION_EU) == "sd_EU");
+    assert(makeSourceKey(chkUs, REGION_US) == "chk_US_slot_1_a");
+    assert(makeSourceKey(testS, REGION_US_OR_EU) == "test_save");
+
+    RawSaveFolder rawUs = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(rawUs.files[0].bytes, COMMON_OFF_GOLD, 1111u);
+    writeSaveFolderToDisk(root + "/us", rawUs);
+    MiitopiaSaveSummary sumUs;
+    assert(validateAndParseSave(rawUs, REGION_US, SOURCE_CHECKPOINT, sumUs));
+
+    BackupRecord bakUs;
+    std::string err;
+    assert(createWholeFolderBackup(paths, chkUs, rawUs, sumUs, bakUs, err));
+
+    RawSaveFolder rawJp = makeSyntheticSave(true, 0, 3u);
+    MiitopiaSaveSummary sumJp;
+    assert(validateAndParseSave(rawJp, REGION_JP, SOURCE_CHECKPOINT, sumJp));
+    SaveSourceInfo chkJp = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP, "Checkpoint (JP)", "j1", root + "/jp");
+    BackupRecord bakJp;
+    assert(createWholeFolderBackup(paths, chkJp, rawJp, sumJp, bakJp, err));
+
+    // Cross-region restores must all refuse and keep target bytes untouched.
+    std::string euDir = root + "/eu";
+    RawSaveFolder rawEu = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(rawEu.files[0].bytes, COMMON_OFF_GOLD, 2222u);
+    writeSaveFolderToDisk(euDir, rawEu);
+    SaveSourceInfo chkEu = makeDiskSource(SOURCE_CHECKPOINT, REGION_EU, "Checkpoint (EU)", "e1", euDir);
+    MiitopiaSaveSummary sumEu;
+    assert(validateAndParseSave(rawEu, REGION_EU, SOURCE_CHECKPOINT, sumEu));
+    BackupRecord bakEu;
+    assert(createWholeFolderBackup(paths, chkEu, rawEu, sumEu, bakEu, err));
+
+    assert(!restoreFromBackup(paths, chkEu, REGION_EU, bakUs).ok);
+    assert(!restoreFromBackup(paths, chkUs, REGION_US, bakEu).ok);
+    assert(!restoreFromBackup(paths, chkUs, REGION_US, bakJp).ok);
+    assert(!restoreFromBackup(paths, chkJp, REGION_JP, bakUs).ok);
+
+    RawSaveFolder euAfter;
+    assert(loadRawSaveFromDir(euDir.c_str(), euAfter));
+    assert(foldersByteEqual(euAfter, rawEu));
+
+    // Multi-timestamp sorting across distinct manifest timestamps.
+    MtseStoragePaths sortPaths = makeMtsePaths(root + "/sort_mtse");
+    const char* stamps[3] = {"20261201_090000", "20261215_120000", "20261210_080000"};
+    char hashes[MIITOPIA_FILE_COUNT][65];
+    computeFolderSha256(rawUs, hashes);
+    for (int s = 0; s < 3; s++) {
+        std::string bdir = sortPaths.backupsDir + "/chk_US_s_" + stamps[s];
+        mkdirRecursive(bdir);
+        writeSaveFolderToDisk(bdir, rawUs);
+        std::string m = "version=1\nsource_key=chk_US_s\nsource_type=2\nsource_label=Checkpoint (US)\n";
+        m += "source_sublabel=s\nregion=" + std::to_string((int)REGION_US) + "\n";
+        m += std::string("timestamp=") + stamps[s] + "\ninitial=0\n";
+        for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
+            m += "file" + std::to_string(i) + "_name=" + MIITOPIA_SAVE_FILES[i] + "\n";
+            m += "file" + std::to_string(i) + "_size=" + std::to_string((unsigned long long)rawUs.files[i].bytes.size()) + "\n";
+            m += "file" + std::to_string(i) + "_sha256=" + hashes[i] + "\n";
+        }
+        m += "complete=1\n";
+        writeTextToFile(bdir + "/manifest.txt", m);
+    }
+    std::vector<BackupRecord> sorted;
+    listCompatibleBackups(sortPaths, REGION_US, SOURCE_CHECKPOINT, sorted, nullptr);
+    assert(sorted.size() == 3);
+    assert(strcmp(sorted[0].timestamp, "20261215_120000") == 0);
+    assert(strcmp(sorted[1].timestamp, "20261210_080000") == 0);
+    assert(strcmp(sorted[2].timestamp, "20261201_090000") == 0);
+
+    rmRf(root);
+    printf("[PASS] testCrossRegionRestoreAndBackupSorting\n");
+}
+
+static void testRecoveryEdgeCasesAndAtomicSwapSafety() {
+    std::string root = "/tmp/mtse_test_m4_rec_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/chk_save";
+
+    RawSaveFolder baseRaw = makeSyntheticSave(false, 0, 3u);
+    writeU32LE(baseRaw.files[0].bytes, COMMON_OFF_GOLD, 777u);
+    writeSaveFolderToDisk(saveDir, baseRaw);
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US, "Checkpoint (US)", "r1", saveDir);
+    std::vector<SaveSourceInfo> sources;
+    sources.push_back(src);
+    MiitopiaSaveSummary baseSum;
+    assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, baseSum));
+
+    // Create a valid backup so orphan .mtse.prev recovery can find it.
+    BackupRecord validBak;
+    std::string err;
+    assert(createWholeFolderBackup(paths, src, baseRaw, baseSum, validBak, err));
+
+    // 1. Orphan .mtse.prev with no pending_tx.txt -> RECOVERY_PARTIAL_MISMATCH + links backup.
+    writeTextToFile(saveDir + "/common.sav.mtse.prev", "old");
+    PendingTransaction tx;
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.diagnosis == RECOVERY_PARTIAL_MISMATCH);
+    assert(tx.hasTempFiles && tx.backupValid);
+    assert(tx.backupDir == validBak.fullPath);
+    assert(cleanupPendingTransaction(paths, tx));
+
+    // 2. Corrupt/truncated pending_tx.txt -> parseOk=false and RECOVERY_PARTIAL_MISMATCH.
+    assert(ensureDirTree(paths.rootDir));
+    writeTextToFile(paths.pendingTxPath, "version=1\noperation=EDIT\n");
+    assert(inspectPendingTransaction(paths, sources, tx));
+    assert(tx.exists && !tx.parseOk && tx.diagnosis == RECOVERY_PARTIAL_MISMATCH);
+    assert(remove(paths.pendingTxPath.c_str()) == 0);
+
+    // 3. Deleted or tampered active session backup forces ensureSessionBackup to create a fresh one.
+    bool sesFlag = false;
+    std::string sesDir;
+    BackupRecord ses1, ses2, ses3;
+    assert(ensureSessionBackup(paths, src, baseRaw, baseSum, sesFlag, sesDir, ses1, err));
+    rmRf(ses1.fullPath);
+    assert(ensureSessionBackup(paths, src, baseRaw, baseSum, sesFlag, sesDir, ses2, err));
+    RawSaveFolder sesLoaded;
+    assert(ses2.complete && verifyBackupFolder(ses2, sesLoaded, err));
+
+    // Tamper with ses2 on disk so it stays present; next ensureSessionBackup must roll to a new folder.
+    std::vector<u8> sesTamper = baseRaw.files[0].bytes;
+    sesTamper[0x24] ^= 0x22u;
+    writeFileBytes(ses2.fullPath + "/common.sav", sesTamper);
+    assert(ensureSessionBackup(paths, src, baseRaw, baseSum, sesFlag, sesDir, ses3, err));
+    assert(ses3.fullPath != ses2.fullPath && ses3.complete);
+    assert(verifyBackupFolder(ses3, sesLoaded, err));
+
+    // 4. executeTransactionalSaveWrite refuses invalid payload or tampered backup with zero journal.
+    RawSaveFolder badPayload = baseRaw;
+    badPayload.files[0].bytes[0] ^= 0xFFu;
+    TxResult badPayRes = executeTransactionalSaveWrite(paths, src, baseRaw, badPayload, ses3.fullPath, "EDIT", 0);
+    assert(!badPayRes.ok && !badPayRes.journalLeftBehind);
+    struct stat st;
+    assert(stat(paths.pendingTxPath.c_str(), &st) != 0);
+
+    std::vector<u8> tamperedBak = baseRaw.files[0].bytes;
+    tamperedBak[0x24] ^= 0x11u;
+    writeFileBytes(ses3.fullPath + "/common.sav", tamperedBak);
+    TxResult badBakRes = executeTransactionalSaveWrite(paths, src, baseRaw, baseRaw, ses3.fullPath, "EDIT", 0);
+    assert(!badBakRes.ok && !badBakRes.journalLeftBehind);
+    assert(stat(paths.pendingTxPath.c_str(), &st) != 0);
+
+    // 5. writeRawSaveToDirAtomic error paths leave target byte-identical.
+    char expectedSha[MIITOPIA_FILE_COUNT][65];
+    computeFolderSha256(baseRaw, expectedSha);
+    assert(!writeRawSaveToDirAtomic(saveDir.c_str(), baseRaw, expectedSha, err, 9));
+    assert(!writeRawSaveToDirAtomic((root + "/missing_dir").c_str(), baseRaw, expectedSha, err, 0));
+    char wrongSha[MIITOPIA_FILE_COUNT][65];
+    computeFolderSha256(baseRaw, wrongSha);
+    wrongSha[0][0] = (wrongSha[0][0] == '0') ? '1' : '0';
+    assert(!writeRawSaveToDirAtomic(saveDir.c_str(), baseRaw, wrongSha, err, 0));
+
+    RawSaveFolder afterErrors;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterErrors));
+    assert(foldersByteEqual(afterErrors, baseRaw));
+
+    rmRf(root);
+    printf("[PASS] testRecoveryEdgeCasesAndAtomicSwapSafety\n");
+}
+
+static void testUiListNavAndTouchHitTesting() {
+    // Empty list resets cursor and scroll.
+    int cur = 5, scr = 3;
+    adjustListNav(KEY_DDOWN, 0, cur, scr);
+    assert(cur == 0 && scr == 0);
+
+    // Wrap-around top and bottom on 12 items (> MAX_VISIBLE_ROWS == 9).
+    cur = 0; scr = 0;
+    adjustListNav(KEY_DUP, 12, cur, scr);
+    assert(cur == 11 && scr == 3);
+    adjustListNav(KEY_DDOWN, 12, cur, scr);
+    assert(cur == 0 && scr == 0);
+
+    // Scrolling forward tracks cursor past row 8.
+    for (int i = 0; i < 10; i++) {
+        adjustListNav(KEY_DDOWN, 12, cur, scr);
+    }
+    assert(cur == 10 && scr == 2);
+
+    // Clamping when list shrinks below current cursor.
+    adjustListNav(0, 4, cur, scr);
+    assert(cur == 3 && scr == 2);
+    adjustListNav(KEY_DUP, 4, cur, scr);
+    assert(cur == 2 && scr == 2);
+    adjustListNav(KEY_DUP, 4, cur, scr);
+    assert(cur == 1 && scr == 1);
+
+    // Touch button hit-testing: interior, inclusive min edges, exclusive max edges, miss.
+    TouchButton btns[2] = {
+        {10.0f, 180.0f, 60.0f, 36.0f, 0x01u, "A", 0, 0, 0},
+        {80.0f, 180.0f, 60.0f, 36.0f, 0x02u, "B", 0, 0, 0}
+    };
+    touchPosition tp;
+    tp = {30, 195};  assert(hitTestTouchButtons(tp, btns, 2) == 0x01u);
+    tp = {10, 180};  assert(hitTestTouchButtons(tp, btns, 2) == 0x01u);
+    tp = {69, 215};  assert(hitTestTouchButtons(tp, btns, 2) == 0x01u);
+    tp = {70, 195};  assert(hitTestTouchButtons(tp, btns, 2) == 0u);
+    tp = {30, 216};  assert(hitTestTouchButtons(tp, btns, 2) == 0u);
+    tp = {80, 180};  assert(hitTestTouchButtons(tp, btns, 2) == 0x02u);
+    tp = {140, 195}; assert(hitTestTouchButtons(tp, btns, 2) == 0u);
+    tp = {0, 0};     assert(hitTestTouchButtons(tp, btns, 2) == 0u);
+    printf("[PASS] testUiListNavAndTouchHitTesting\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -1138,6 +1578,13 @@ int main() {
     testCommitSingleResourceEditEndToEndAndSessionBackup();
     testCancelAndReadOnlyJpRefusalZeroSideEffects();
     testEarlyGameLayoutResourceEditRoundTrip();
+    testFullLevelTableAndAllJobs();
+    testUtf16LeMultiByteAndFormatting();
+    testCheckpointDiscoveryAndDemoExclusionEdgeCases();
+    testExpandedRefusalGatesAndTestFolderRegion();
+    testCrossRegionRestoreAndBackupSorting();
+    testRecoveryEdgeCasesAndAtomicSwapSafety();
+    testUiListNavAndTouchHitTesting();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

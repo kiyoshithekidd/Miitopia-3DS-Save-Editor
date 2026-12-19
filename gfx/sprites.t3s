@@ -1,0 +1,27 @@
+--atlas -f rgba8888 -z auto
+bg/top_bg.png
+bg/bottom_bg.png
+ui/banner_emblem.png
+ui/cursor_pointer.png
+ui/alert_shield.png
+icons/icon_gold.png
+icons/icon_tickets.png
+icons/icon_bananas.png
+icons/icon_candies.png
+icons/icon_backup.png
+icons/icon_restore.png
+icons/icon_party.png
+icons/icon_files.png
+icons/icon_log.png
+icons/icon_switch.png
+icons/icon_target.png
+icons/icon_ok.png
+badges/badge_us.png
+badges/badge_eu.png
+badges/badge_jp.png
+badges/badge_useu.png
+badges/badge_cart.png
+badges/badge_sd.png
+badges/badge_chk.png
+badges/badge_test.png
+badges/badge_ro.png

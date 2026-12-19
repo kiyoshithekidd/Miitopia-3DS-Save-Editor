@@ -41,6 +41,16 @@ static ResourceField summaryRowToResourceField(int rowIndex) {
     }
 }
 
+static UIIconId resourceFieldToIcon(ResourceField field) {
+    switch (field) {
+        case RES_GOLD:         return UI_ICON_GOLD;
+        case RES_GAME_TICKETS: return UI_ICON_TICKETS;
+        case RES_HP_BANANAS:   return UI_ICON_BANANAS;
+        case RES_MP_CANDIES:   return UI_ICON_CANDIES;
+        default:               return UI_ICON_NONE;
+    }
+}
+
 static int buildTouchButtons(MenuState state,
                              bool hasMultipleSources,
                              bool hasRawAttempt,
@@ -646,21 +656,22 @@ int main(int argc, char** argv) {
         C2D_TextBufClear(ui.bottomBuf);
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
-        char statusBanner[96] = "Milestone 3: Safe Resource Editor";
+        char statusBanner[96] = "v1.0.0 | Safe Resource Editor";
         char bottomHint[256] = "";
 
         if (state == STATE_RECOVERY) {
             std::vector<UIRow> rows;
-            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
                 UIRow r;
                 snprintf(r.label, sizeof(r.label), "%.63s", lbl);
                 snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = col;
+                r.icon = ic;
                 rows.push_back(r);
             };
             pushInfo("Target Save",
                      pendingTx.target.displayLabel[0] ? pendingTx.target.displayLabel : "Unknown",
-                     Theme::colHeader());
+                     Theme::colHeader(), UI_ICON_TARGET);
             pushInfo("Region", getRegionCode(pendingTx.region), 0);
             pushInfo("Operation", pendingTx.operation[0] ? pendingTx.operation : "UNKNOWN", 0);
 
@@ -675,11 +686,14 @@ int main(int argc, char** argv) {
             }
             pushInfo("Target Status", matchBuf,
                      (pendingTx.diagnosis == RECOVERY_PARTIAL_MISMATCH)
-                         ? Theme::colCrimson() : Theme::colOkGreen());
+                         ? Theme::colCrimson() : Theme::colOkGreen(),
+                     (pendingTx.diagnosis == RECOVERY_PARTIAL_MISMATCH)
+                         ? UI_ICON_ALERT : UI_ICON_OK);
 
             pushInfo("Backup Check",
                      pendingTx.backupValid ? "Verified 7/7 SHA-256" : "None / Unavailable",
-                     pendingTx.backupValid ? Theme::colOkGreen() : Theme::colCrimson());
+                     pendingTx.backupValid ? Theme::colOkGreen() : Theme::colCrimson(),
+                     pendingTx.backupValid ? UI_ICON_BACKUP : UI_ICON_ALERT);
 
             bool isAlert = (pendingTx.diagnosis == RECOVERY_PARTIAL_MISMATCH);
             drawTopDetailCardFrame(ui, "Startup Recovery Check",
@@ -714,6 +728,7 @@ int main(int argc, char** argv) {
                 snprintf(r.label, sizeof(r.label), "%.46s", sources[i].displayLabel);
                 snprintf(r.value, sizeof(r.value), "%.24s", sources[i].subLabel);
                 r.valueColor = 0;
+                r.icon = UI_ICON_TARGET;
                 rows.push_back(r);
             }
             drawTopListFrame(ui, "Select Miitopia Save Source", nullptr, nullptr, true,
@@ -729,11 +744,12 @@ int main(int argc, char** argv) {
             char goldFmt[32];
             formatUintWithCommas(summary.gold, goldFmt, sizeof(goldFmt));
 
-            auto pushRow = [&](const char* lbl, const char* val, u32 valColor) {
+            auto pushRow = [&](const char* lbl, const char* val, u32 valColor, UIIconId ic) {
                 UIRow r;
                 snprintf(r.label, sizeof(r.label), "%.63s", lbl);
                 snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = valColor;
+                r.icon = ic;
                 rows.push_back(r);
             };
 
@@ -744,49 +760,49 @@ int main(int argc, char** argv) {
                 snprintf(targetVal, sizeof(targetVal), "%s (%s)",
                          getSourceTag(activeSrc.type), getRegionCode(summary.detectedRegion));
             }
-            pushRow("Target Save", targetVal, Theme::colHeader());
-            pushRow("Integrity Check", "7/7 Files Valid", Theme::colOkGreen());
+            pushRow("Target Save", targetVal, Theme::colHeader(), UI_ICON_TARGET);
+            pushRow("Integrity Check", "7/7 Files Valid", Theme::colOkGreen(), UI_ICON_OK);
 
             u32 resValCol = summary.regionWriteSupported ? Theme::colHeader() : 0;
             char valBuf[48];
             snprintf(valBuf, sizeof(valBuf), "%s G%s", goldFmt, summary.goldAboveGameCap ? " (>cap)" : "");
-            pushRow("Gold", valBuf, resValCol);
+            pushRow("Gold", valBuf, resValCol, UI_ICON_GOLD);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.gameTickets,
                      summary.ticketsAboveGameCap ? " (>cap)" : "");
-            pushRow("Game Tickets", valBuf, resValCol);
+            pushRow("Game Tickets", valBuf, resValCol, UI_ICON_TICKETS);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.hpBananas,
                      summary.bananasAboveGameCap ? " (>cap)" : "");
-            pushRow("HP Bananas", valBuf, resValCol);
+            pushRow("HP Bananas", valBuf, resValCol, UI_ICON_BANANAS);
 
             snprintf(valBuf, sizeof(valBuf), "%u%s", (unsigned)summary.mpCandies,
                      summary.candiesAboveGameCap ? " (>cap)" : "");
-            pushRow("MP Candies", valBuf, resValCol);
+            pushRow("MP Candies", valBuf, resValCol, UI_ICON_CANDIES);
 
             if (backupCountForSource > 0) {
                 snprintf(valBuf, sizeof(valBuf), "%d saved", backupCountForSource);
             } else {
                 snprintf(valBuf, sizeof(valBuf), "None yet");
             }
-            pushRow("Back Up Save Now", valBuf, Theme::colOkGreen());
+            pushRow("Back Up Save Now", valBuf, Theme::colOkGreen(), UI_ICON_BACKUP);
 
             if (!summary.regionWriteSupported) {
-                pushRow("Restore from Backup", "JP Read-Only", Theme::colBadgeRo());
+                pushRow("Restore from Backup", "JP Read-Only", Theme::colBadgeRo(), UI_ICON_RESTORE);
             } else {
                 snprintf(valBuf, sizeof(valBuf), "%zu avail >", compatibleBackups.size());
-                pushRow("Restore from Backup", valBuf, Theme::colHeader());
+                pushRow("Restore from Backup", valBuf, Theme::colHeader(), UI_ICON_RESTORE);
             }
 
             snprintf(valBuf, sizeof(valBuf), "%d / %d Miis >",
                      summary.occupiedPartyCount, MIITOPIA_PARTY_SLOTS);
-            pushRow("Party Summary (Read-Only)", valBuf, Theme::colHeader());
+            pushRow("Party Summary (Read-Only)", valBuf, Theme::colHeader(), UI_ICON_PARTY);
 
-            pushRow("Save File Details (7 Files)", "Inspect >", Theme::colHeader());
-            pushRow("Write Inspect Log to SD", "Export", Theme::colHeader());
+            pushRow("Save File Details (7 Files)", "Inspect >", Theme::colHeader(), UI_ICON_FILES);
+            pushRow("Write Inspect Log to SD", "Export", Theme::colHeader(), UI_ICON_LOG);
 
             snprintf(valBuf, sizeof(valBuf), "%zu found >", sources.size());
-            pushRow("Switch Save Source", valBuf, Theme::colHeader());
+            pushRow("Switch Save Source", valBuf, Theme::colHeader(), UI_ICON_SWITCH);
 
             drawTopListFrame(ui, "Miitopia Save Summary",
                              getRegionCode(summary.detectedRegion),
@@ -796,7 +812,7 @@ int main(int argc, char** argv) {
 
             snprintf(statusBanner, sizeof(statusBanner), "%s",
                      summary.regionWriteSupported
-                         ? "Milestone 3: Safe Resource Editor"
+                         ? "v1.0.0 | Safe Resource Editor"
                          : "JP Save: Read-Only Mode in v1");
             snprintf(bottomHint, sizeof(bottomHint),
                      "Active: %s\n"
@@ -806,6 +822,7 @@ int main(int argc, char** argv) {
         } else if (state == STATE_EDIT_RESOURCE) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
             const ResourceMeta& meta = getResourceMeta(editSession.field);
+            UIIconId fieldIcon = resourceFieldToIcon(editSession.field);
             char curFmt[40];
             char newFmt[40];
             char maxFmt[40];
@@ -833,21 +850,22 @@ int main(int argc, char** argv) {
                 : "L/R:100  U/D:10  </>:1";
 
             std::vector<UIRow> rows;
-            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
                 UIRow r;
                 snprintf(r.label, sizeof(r.label), "%.63s", lbl);
                 snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = col;
+                r.icon = ic;
                 rows.push_back(r);
             };
-            pushInfo("Current Value", curDisp, 0);
+            pushInfo("Current Value", curDisp, 0, fieldIcon);
             u32 newCol = (editSession.stagedValue > meta.maxValue)
                 ? Theme::colCrimson()
                 : (editSession.modified ? Theme::colOkGreen() : Theme::colTextDark());
-            pushInfo("New Value", newFmt, newCol);
+            pushInfo("New Value", newFmt, newCol, fieldIcon);
             pushInfo("Change", deltaDisp,
                      diff == 0 ? Theme::colTextMuted() : (diff > 0 ? Theme::colOkGreen() : Theme::colCrimson()));
-            pushInfo("Verified Max", maxFmt, Theme::colHeader());
+            pushInfo("Verified Max", maxFmt, Theme::colHeader(), UI_ICON_OK);
             pushInfo("Step Controls", stepDesc, Theme::colTextDark());
 
             char cardTitle[64];
@@ -885,19 +903,21 @@ int main(int argc, char** argv) {
             }
 
             std::vector<UIRow> rows;
-            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
                 UIRow r;
                 snprintf(r.label, sizeof(r.label), "%.63s", lbl);
                 snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = col;
+                r.icon = ic;
                 rows.push_back(r);
             };
-            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader());
-            pushInfo("Resource", meta.name, 0);
+            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader(), UI_ICON_TARGET);
+            pushInfo("Resource", meta.name, 0, resourceFieldToIcon(editSession.field));
             pushInfo("Current -> New", transition, Theme::colOkGreen());
-            pushInfo("File Written", "common.sav only (6 untouched)", Theme::colHeader());
+            pushInfo("File Written", "common.sav only (6 untouched)", Theme::colHeader(), UI_ICON_FILES);
             pushInfo("Backup Status", backupStat,
-                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson());
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
 
             drawTopDetailCardFrame(ui, "Confirm Resource Edit",
                                    "Save This Change?",
@@ -921,6 +941,7 @@ int main(int argc, char** argv) {
                          getRegionCode(summary.detectedRegion));
                 snprintf(r.value, sizeof(r.value), "-");
                 r.valueColor = Theme::colTextMuted();
+                r.icon = UI_ICON_RESTORE;
                 rows.push_back(r);
             } else {
                 for (size_t i = 0; i < compatibleBackups.size(); i++) {
@@ -932,6 +953,7 @@ int main(int argc, char** argv) {
                              br.isInitial ? "[INIT] " : "", tsDisp);
                     snprintf(r.value, sizeof(r.value), "%.22s", br.sourceKey.c_str());
                     r.valueColor = br.isInitial ? Theme::colOkGreen() : Theme::colHeader();
+                    r.icon = br.isInitial ? UI_ICON_BACKUP : UI_ICON_RESTORE;
                     rows.push_back(r);
                 }
             }
@@ -958,22 +980,24 @@ int main(int argc, char** argv) {
             char tsDisp[32];
             formatTimestampDisplay(selectedBackup.timestamp, tsDisp, sizeof(tsDisp));
             std::vector<UIRow> rows;
-            auto pushInfo = [&](const char* lbl, const char* val, u32 col) {
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
                 UIRow r;
                 snprintf(r.label, sizeof(r.label), "%.63s", lbl);
                 snprintf(r.value, sizeof(r.value), "%.47s", val);
                 r.valueColor = col;
+                r.icon = ic;
                 rows.push_back(r);
             };
-            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader());
+            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader(), UI_ICON_TARGET);
             pushInfo("Backup Time", tsDisp, 0);
             pushInfo("Backup Tag", selectedBackup.isInitial ? "INITIAL" : "Snapshot",
-                     selectedBackup.isInitial ? Theme::colOkGreen() : Theme::colHeader());
+                     selectedBackup.isInitial ? Theme::colOkGreen() : Theme::colHeader(),
+                     UI_ICON_BACKUP);
             char folderShort[48];
             snprintf(folderShort, sizeof(folderShort), "%.30s", selectedBackup.folderName.c_str());
-            pushInfo("Backup Folder", folderShort, 0);
-            pushInfo("Backup SHA-256", "7/7 Files Verified", Theme::colOkGreen());
-            pushInfo("Action", "Overwrite 7 files & verify", Theme::colCrimson());
+            pushInfo("Backup Folder", folderShort, 0, UI_ICON_FILES);
+            pushInfo("Backup SHA-256", "7/7 Files Verified", Theme::colOkGreen(), UI_ICON_OK);
+            pushInfo("Action", "Overwrite 7 files & verify", Theme::colCrimson(), UI_ICON_ALERT);
 
             drawTopDetailCardFrame(ui, "Confirm 7-File Restore",
                                    "Overwrite Target Save?",
@@ -1004,6 +1028,7 @@ int main(int argc, char** argv) {
                                  p.jobName, (unsigned)p.level);
                     }
                     r.valueColor = Theme::colHeader();
+                    r.icon = UI_ICON_PARTY;
                 } else {
                     snprintf(r.label, sizeof(r.label), "%d. (Empty Slot)", i + 1);
                     snprintf(r.value, sizeof(r.value), "-");
@@ -1034,6 +1059,7 @@ int main(int argc, char** argv) {
                          (unsigned)summary.fileHeaders[i][2],
                          (unsigned)summary.fileHeaders[i][3]);
                 r.valueColor = 0;
+                r.icon = UI_ICON_FILES;
                 rows.push_back(r);
             }
             drawTopListFrame(ui, "7-File Save Details",

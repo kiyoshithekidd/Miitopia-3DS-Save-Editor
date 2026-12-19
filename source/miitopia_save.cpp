@@ -480,7 +480,7 @@ bool validateAndParseSave(const RawSaveFolder& raw,
     } else {
         out.regionWriteSupported = true;
         snprintf(out.readOnlyNotice, sizeof(out.readOnlyNotice),
-                 "Milestone 1: Read-Only Inspector (no save files modified).");
+                 "US/EU save validated (v1.0.0 safe resource editing).");
     }
 
     return true;
@@ -503,7 +503,7 @@ std::string formatInspectReport(const SaveSourceInfo& src,
     out.reserve(4096);
     char line[512];
 
-    out += "=== Miitopia 3DS Save Editor - M1 Read-Only Inspect Log ===\n";
+    out += "=== Miitopia 3DS Save Editor v1.0.0 - Inspect Log ===\n";
     snprintf(line, sizeof(line), "Source: %s (%s)\n", src.displayLabel, src.subLabel);
     out += line;
     snprintf(line, sizeof(line), "Source Tag: %s | Hint Region: %s | Title ID: 00040000%08lX\n",

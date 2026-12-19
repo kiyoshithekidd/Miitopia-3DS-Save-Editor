@@ -27,6 +27,19 @@ typedef struct {
 #define MEDIATYPE_GAME_CARD 2
 #endif
 
+typedef struct {
+    u16 px;
+    u16 py;
+} touchPosition;
+
+#ifndef KEY_DUP
+#define KEY_DUP (1u << 6)
+#endif
+
+#ifndef KEY_DDOWN
+#define KEY_DDOWN (1u << 7)
+#endif
+
 #else
 
 #include <3ds.h>

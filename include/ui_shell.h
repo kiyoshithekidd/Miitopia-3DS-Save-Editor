@@ -2,35 +2,6 @@
 
 #include "miitopia_save.h"
 
-#ifndef HOST_TEST
-#include <3ds.h>
-#include <citro2d.h>
-
-namespace Theme {
-    inline u32 colBgTop()      { return C2D_Color32(246, 238, 219, 255); }
-    inline u32 colBgBot()      { return C2D_Color32(239, 227, 200, 255); }
-    inline u32 colHeader()     { return C2D_Color32(35,  75,  122, 255); }
-    inline u32 colGold()       { return C2D_Color32(217, 164, 65,  255); }
-    inline u32 colCrimson()    { return C2D_Color32(181, 62,  46,  255); }
-    inline u32 colCard()       { return C2D_Color32(255, 251, 240, 255); }
-    inline u32 colCardBorder() { return C2D_Color32(200, 181, 147, 255); }
-    inline u32 colRowSel()     { return C2D_Color32(251, 228, 168, 255); }
-    inline u32 colTextDark()   { return C2D_Color32(58,  34,  28,  255); }
-    inline u32 colTextLight()  { return C2D_Color32(255, 251, 240, 255); }
-    inline u32 colTextMuted()  { return C2D_Color32(122, 102, 86,  255); }
-    inline u32 colShadowLt()   { return C2D_Color32(255, 255, 255, 190); }
-    inline u32 colShadowDk()   { return C2D_Color32(20,  35,  58,  200); }
-    inline u32 colErrorBg()    { return C2D_Color32(251, 234, 230, 255); }
-    inline u32 colOkGreen()    { return C2D_Color32(46,  125, 68,  255); }
-    inline u32 colBadgeRo()    { return C2D_Color32(84,  110, 122, 255); }
-}
-
-struct UIRow {
-    char label[64];
-    char value[48];
-    u32 valueColor;
-};
-
 struct TouchButton {
     float x, y, w, h;
     u32 keyMask;
@@ -40,14 +11,71 @@ struct TouchButton {
     u32 textColor;
 };
 
+static const int MAX_VISIBLE_ROWS = 9;
+
+u32 hitTestTouchButtons(const touchPosition& touch, const TouchButton* buttons, int buttonCount);
+void adjustListNav(u32 kDown, int totalItems, int& cursorIndex, int& scrollOffset);
+
+#ifndef HOST_TEST
+#include <3ds.h>
+#include <citro2d.h>
+
+namespace Theme {
+    inline u32 colBgTop()      { return C2D_Color32(174, 213, 163, 255); }
+    inline u32 colBgBot()      { return C2D_Color32(189, 176, 220, 255); }
+    inline u32 colHeader()     { return C2D_Color32(44,  140, 156, 255); }
+    inline u32 colGold()       { return C2D_Color32(234, 182, 56,  255); }
+    inline u32 colCrimson()    { return C2D_Color32(216, 74,  54,  255); }
+    inline u32 colCard()       { return C2D_Color32(251, 246, 222, 255); }
+    inline u32 colCardBorder() { return C2D_Color32(156, 176, 146, 255); }
+    inline u32 colRowSel()     { return C2D_Color32(255, 240, 172, 255); }
+    inline u32 colTextDark()   { return C2D_Color32(44,  50,  58,  255); }
+    inline u32 colTextLight()  { return C2D_Color32(255, 253, 246, 255); }
+    inline u32 colTextMuted()  { return C2D_Color32(100, 110, 118, 255); }
+    inline u32 colShadowLt()   { return C2D_Color32(255, 255, 255, 180); }
+    inline u32 colShadowDk()   { return C2D_Color32(24,  72,  82,  200); }
+    inline u32 colErrorBg()    { return C2D_Color32(254, 236, 230, 255); }
+    inline u32 colOkGreen()    { return C2D_Color32(46,  146, 82,  255); }
+    inline u32 colBadgeRo()    { return C2D_Color32(75,  79,  92,  255); }
+}
+
+enum UIIconId {
+    UI_ICON_NONE = 0,
+    UI_ICON_GOLD,
+    UI_ICON_TICKETS,
+    UI_ICON_BANANAS,
+    UI_ICON_CANDIES,
+    UI_ICON_BACKUP,
+    UI_ICON_RESTORE,
+    UI_ICON_PARTY,
+    UI_ICON_FILES,
+    UI_ICON_LOG,
+    UI_ICON_SWITCH,
+    UI_ICON_TARGET,
+    UI_ICON_OK,
+    UI_ICON_ALERT
+};
+
+struct UIRow {
+    char label[64];
+    char value[48];
+    u32 valueColor;
+    UIIconId icon;
+
+    UIRow() : valueColor(0), icon(UI_ICON_NONE) {
+        label[0] = '\0';
+        value[0] = '\0';
+    }
+};
+
 struct UIShellContext {
     C3D_RenderTarget* topTarget;
     C3D_RenderTarget* bottomTarget;
     C2D_TextBuf topBuf;
     C2D_TextBuf bottomBuf;
+    C2D_SpriteSheet spriteSheet;
+    bool romfsMounted;
 };
-
-static const int MAX_VISIBLE_ROWS = 9;
 
 void initServices(UIShellContext& ctx);
 void exitServices(UIShellContext& ctx);
@@ -93,9 +121,5 @@ void drawBottomFrame(UIShellContext& ctx,
                      const char* toastText,
                      const TouchButton* buttons,
                      int buttonCount);
-
-u32 hitTestTouchButtons(const touchPosition& touch, const TouchButton* buttons, int buttonCount);
-
-void adjustListNav(u32 kDown, int totalItems, int& cursorIndex, int& scrollOffset);
 
 #endif
