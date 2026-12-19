@@ -1558,6 +1558,58 @@ static void testUiListNavAndTouchHitTesting() {
     printf("[PASS] testUiListNavAndTouchHitTesting\n");
 }
 
+static void testM5AConsumablesReadOnlyParsingAndInspectLog() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    // Populate sprinkles: HP=20, MP=10, Life=1, Slot3=5, Slot4=99 (>5 normal cap), unlock=3
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 0u, 20u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 2u, 10u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 4u, 1u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 6u, 5u);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 8u, 99u);
+    raw.files[0].bytes[COMMON_OFF_SPRINKLE_UNLOCK] = 3u;
+
+    // Populate grub: slot 0 = 1, slot 42 = 9, slot 195 = 120 (>99 cap)
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 0u]   = 1u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 42u]  = 9u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 195u] = 120u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 0u] = 0x45u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 1u] = 0x17u;
+
+    MiitopiaSaveSummary summary;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, summary));
+    assert(summary.sprinkles[0] == 20u && !summary.sprinkleAboveGameCap[0]);
+    assert(summary.sprinkles[1] == 10u && !summary.sprinkleAboveGameCap[1]);
+    assert(summary.sprinkles[2] == 1u  && !summary.sprinkleAboveGameCap[2]);
+    assert(summary.sprinkles[3] == 5u  && !summary.sprinkleAboveGameCap[3]);
+    assert(summary.sprinkles[4] == 99u && summary.sprinkleAboveGameCap[4]);
+    assert(summary.sprinkleUnlockByte == 3u);
+
+    assert(summary.ownedGrubTypes == 3);
+    assert(summary.grub[0] == 1u);
+    assert(summary.grub[42] == 9u);
+    assert(summary.grub[195] == 120u);
+    assert(summary.anyGrubAboveGameCap);
+
+    SaveSourceInfo src;
+    memset(&src, 0, sizeof(src));
+    src.type = SOURCE_SD_DIGITAL;
+    src.hintRegion = REGION_US;
+    src.titleLowId = MIITOPIA_TITLE_LOW_US;
+    snprintf(src.displayLabel, sizeof(src.displayLabel), "SD Digital (US)");
+    snprintf(src.subLabel, sizeof(src.subLabel), "00040000001B4E00");
+
+    std::string report = formatInspectReport(src, raw, summary);
+    assert(report.find("--- Sprinkles (common.sav 0x00F4..0x00FD") != std::string::npos);
+    assert(report.find("Unlock Byte (0x0100)         : 0x03 (3) [read-only]") != std::string::npos);
+    assert(report.find("Slot4 Shield/Hyper? (0x00FC) : 99 [>normal cap]") != std::string::npos);
+    assert(report.find("Owned Types: 3 / 196 [some >99 cap]") != std::string::npos);
+    assert(report.find("[  0] 0x002C : 1") != std::string::npos);
+    assert(report.find("[ 42] 0x0056 : 9") != std::string::npos);
+    assert(report.find("[195] 0x00EF : 120 [>99 cap]") != std::string::npos);
+    assert(report.find("Catalog Bitmask (0x0218..0x0231, read-only): 45 17") != std::string::npos);
+    printf("[PASS] testM5AConsumablesReadOnlyParsingAndInspectLog\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -1585,6 +1637,7 @@ int main() {
     testCrossRegionRestoreAndBackupSorting();
     testRecoveryEdgeCasesAndAtomicSwapSafety();
     testUiListNavAndTouchHitTesting();
+    testM5AConsumablesReadOnlyParsingAndInspectLog();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

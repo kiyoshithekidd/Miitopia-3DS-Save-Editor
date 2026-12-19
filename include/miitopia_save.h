@@ -19,6 +19,21 @@ static const u16 MAX_GAME_TICKETS = 999u;
 static const u16 MAX_HP_BANANAS   = 999u;
 static const u16 MAX_MP_CANDIES   = 999u;
 
+static const int MIITOPIA_GRUB_COUNT         = 196;     // 0x002C..0x00EF (196 x u8)
+static const u8  MAX_GRUB_QTY                = 99u;
+static const u32 COMMON_OFF_GRUB_START       = 0x002Cu;
+static const u32 COMMON_OFF_GRUB_CATALOG     = 0x0218u; // 0x0218..0x0231 (26 bytes, read-only)
+static const int MIITOPIA_GRUB_CATALOG_BYTES = 26;
+
+static const int MIITOPIA_SPRINKLE_COUNT     = 5;       // 0x00F4..0x00FD (5 x u16)
+static const u32 COMMON_OFF_SPRINKLES_START  = 0x00F4u;
+static const u32 COMMON_OFF_SPRINKLE_UNLOCK  = 0x0100u; // u8, read-only in M5
+static const u16 MAX_SPRINKLE_HP             = 999u;
+static const u16 MAX_SPRINKLE_MP             = 500u;
+static const u16 MAX_SPRINKLE_LIFE           = 1u;
+static const u16 MAX_SPRINKLE_SHIELD         = 5u;
+static const u16 MAX_SPRINKLE_HYPER          = 5u;
+
 static const int MIITOPIA_PARTY_SLOTS = 10;
 static const u32 HERO_STRIDE_WEST = 0x398u;
 static const u32 HERO_STRIDE_JP   = 0x378u;
@@ -105,6 +120,14 @@ struct MiitopiaSaveSummary {
     bool ticketsAboveGameCap;
     bool bananasAboveGameCap;
     bool candiesAboveGameCap;
+
+    u16 sprinkles[MIITOPIA_SPRINKLE_COUNT];
+    bool sprinkleAboveGameCap[MIITOPIA_SPRINKLE_COUNT];
+    u8 sprinkleUnlockByte;
+
+    u8 grub[MIITOPIA_GRUB_COUNT];
+    int ownedGrubTypes;
+    bool anyGrubAboveGameCap;
 
     u32 declaredPartyCount;
     u32 declaredVillaCount;

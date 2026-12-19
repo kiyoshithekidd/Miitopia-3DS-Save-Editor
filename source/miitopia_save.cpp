@@ -473,6 +473,29 @@ bool validateAndParseSave(const RawSaveFolder& raw,
     out.bananasAboveGameCap = (out.hpBananas > MAX_HP_BANANAS);
     out.candiesAboveGameCap = (out.mpCandies > MAX_MP_CANDIES);
 
+    static const u16 kSprinkleCaps[MIITOPIA_SPRINKLE_COUNT] = {
+        MAX_SPRINKLE_HP,
+        MAX_SPRINKLE_MP,
+        MAX_SPRINKLE_LIFE,
+        MAX_SPRINKLE_SHIELD,
+        MAX_SPRINKLE_HYPER
+    };
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        u16 val = readU16LE(commonBytes, COMMON_OFF_SPRINKLES_START + (size_t)i * 2u);
+        out.sprinkles[i] = val;
+        out.sprinkleAboveGameCap[i] = (val > kSprinkleCaps[i]);
+    }
+    out.sprinkleUnlockByte = commonBytes[COMMON_OFF_SPRINKLE_UNLOCK];
+
+    out.ownedGrubTypes = 0;
+    out.anyGrubAboveGameCap = false;
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        u8 qty = commonBytes[COMMON_OFF_GRUB_START + (size_t)i];
+        out.grub[i] = qty;
+        if (qty > 0u) out.ownedGrubTypes++;
+        if (qty > MAX_GRUB_QTY) out.anyGrubAboveGameCap = true;
+    }
+
     if (resolvedRegion == REGION_JP) {
         out.regionWriteSupported = false;
         snprintf(out.readOnlyNotice, sizeof(out.readOnlyNotice),
@@ -566,6 +589,49 @@ std::string formatInspectReport(const SaveSourceInfo& src,
         snprintf(line, sizeof(line), "  MP Candies (0x002A)  : %u%s\n",
                  (unsigned)summary.mpCandies, summary.candiesAboveGameCap ? " [>999 cap]" : "");
         out += line;
+
+        out += "\n--- Sprinkles (common.sav 0x00F4..0x00FD, unlock 0x0100, read-only M5-A) ---\n";
+        static const char* const kSprinkleDiagLabels[MIITOPIA_SPRINKLE_COUNT] = {
+            "HP (0x00F4)",
+            "MP (0x00F6)",
+            "Life (0x00F8)",
+            "Slot3 Shield/Hyper? (0x00FA)",
+            "Slot4 Shield/Hyper? (0x00FC)"
+        };
+        for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+            snprintf(line, sizeof(line), "  %-28s : %u%s\n",
+                     kSprinkleDiagLabels[i],
+                     (unsigned)summary.sprinkles[i],
+                     summary.sprinkleAboveGameCap[i] ? " [>normal cap]" : "");
+            out += line;
+        }
+        snprintf(line, sizeof(line), "  Unlock Byte (0x0100)         : 0x%02X (%u) [read-only]\n",
+                 (unsigned)summary.sprinkleUnlockByte,
+                 (unsigned)summary.sprinkleUnlockByte);
+        out += line;
+
+        out += "\n--- Grub Inventory (common.sav 0x002C..0x00EF, non-zero slots) ---\n";
+        snprintf(line, sizeof(line), "  Owned Types: %d / %d%s\n",
+                 summary.ownedGrubTypes,
+                 MIITOPIA_GRUB_COUNT,
+                 summary.anyGrubAboveGameCap ? " [some >99 cap]" : "");
+        out += line;
+        for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+            if (summary.grub[i] > 0u) {
+                snprintf(line, sizeof(line), "  [%3d] 0x%04X : %u%s\n",
+                         i,
+                         (unsigned)(COMMON_OFF_GRUB_START + (u32)i),
+                         (unsigned)summary.grub[i],
+                         summary.grub[i] > MAX_GRUB_QTY ? " [>99 cap]" : "");
+                out += line;
+            }
+        }
+        if (raw.files[0].present && raw.files[0].bytes.size() >= COMMON_OFF_GRUB_CATALOG + (size_t)MIITOPIA_GRUB_CATALOG_BYTES) {
+            out += "  Catalog Bitmask (0x0218..0x0231, read-only): ";
+            appendHexSlice(out, raw.files[0].bytes.data(), raw.files[0].bytes.size(),
+                           COMMON_OFF_GRUB_CATALOG, (size_t)MIITOPIA_GRUB_CATALOG_BYTES);
+            out += "\n";
+        }
 
         out += "\n--- Party Summary (hero.sav, 10 slots, read-only) ---\n";
         snprintf(line, sizeof(line), "  Declared count: %lu | Occupied slots: %d / %d\n",
