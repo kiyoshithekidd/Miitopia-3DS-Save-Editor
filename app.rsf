@@ -10,7 +10,7 @@ RomFs:
 
 TitleInfo:
   Category                : Application
-  UniqueId                : 0xf8c31
+  UniqueId                : 0xf9a47
 
 Option:
   UseOnSD                 : true

@@ -537,13 +537,13 @@ bool validateAndParseSave(const RawSaveFolder& raw,
         }
     }
 
-    PartyMiiSummary westParty[MIITOPIA_PARTY_SLOTS];
-    PartyMiiSummary jpParty[MIITOPIA_PARTY_SLOTS];
+    std::vector<PartyMiiSummary> westParty(MIITOPIA_PARTY_SLOTS);
+    std::vector<PartyMiiSummary> jpParty(MIITOPIA_PARTY_SLOTS);
     int westOcc = 0, westNamed = 0;
     int jpOcc = 0, jpNamed = 0;
 
-    bool westOk = tryParseHeroLayout(heroBytes, false, westParty, westOcc, westNamed);
-    bool jpOk   = tryParseHeroLayout(heroBytes, true,  jpParty,   jpOcc,   jpNamed);
+    bool westOk = tryParseHeroLayout(heroBytes, false, westParty.data(), westOcc, westNamed);
+    bool jpOk   = tryParseHeroLayout(heroBytes, true,  jpParty.data(),   jpOcc,   jpNamed);
 
     SaveRegion resolvedRegion = REGION_UNKNOWN;
     const PartyMiiSummary* chosenParty = nullptr;
@@ -558,7 +558,7 @@ bool validateAndParseSave(const RawSaveFolder& raw,
             return false;
         }
         resolvedRegion = hintRegion;
-        chosenParty = westParty;
+        chosenParty = westParty.data();
         chosenOccupied = westOcc;
     } else if (hintRegion == REGION_JP) {
         if (!jpOk || (westOk && westNamed > jpNamed)) {
@@ -572,26 +572,26 @@ bool validateAndParseSave(const RawSaveFolder& raw,
             return false;
         }
         resolvedRegion = REGION_JP;
-        chosenParty = jpParty;
+        chosenParty = jpParty.data();
         chosenOccupied = jpOcc;
     } else {
         // SOURCE_TEST_FOLDER with REGION_UNKNOWN
         if (westOk && !jpOk) {
             resolvedRegion = REGION_US_OR_EU;
-            chosenParty = westParty;
+            chosenParty = westParty.data();
             chosenOccupied = westOcc;
         } else if (jpOk && !westOk) {
             resolvedRegion = REGION_JP;
-            chosenParty = jpParty;
+            chosenParty = jpParty.data();
             chosenOccupied = jpOcc;
         } else if (westOk && jpOk) {
             if (westNamed > jpNamed) {
                 resolvedRegion = REGION_US_OR_EU;
-                chosenParty = westParty;
+                chosenParty = westParty.data();
                 chosenOccupied = westOcc;
             } else if (jpNamed > westNamed) {
                 resolvedRegion = REGION_JP;
-                chosenParty = jpParty;
+                chosenParty = jpParty.data();
                 chosenOccupied = jpOcc;
             } else {
                 snprintf(out.refusalReason, sizeof(out.refusalReason),
@@ -1233,8 +1233,7 @@ static void syncHeroActiveJobLevel(HeroMiiEditSession& edit) {
     edit.switchedToZeroExpJob = edit.jobModified && (expIdx >= 0) && (edit.originalActiveExp == 0u);
 }
 
-HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary) {
-    HeroMiiEditSession edit;
+void initHeroMiiEditSessionInPlace(int slotIndex, const MiitopiaSaveSummary& summary, HeroMiiEditSession& edit) {
     memset(&edit, 0, sizeof(edit));
     if (slotIndex < 0 || slotIndex >= MIITOPIA_PARTY_SLOTS) slotIndex = 0;
     const PartyMiiSummary& p = summary.party[slotIndex];
@@ -1269,6 +1268,11 @@ HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSumma
         edit.foodAboveCap[f] = p.foodAboveCap[f];
         edit.foodModified[f] = false;
     }
+}
+
+HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary) {
+    HeroMiiEditSession edit;
+    initHeroMiiEditSessionInPlace(slotIndex, summary, edit);
     return edit;
 }
 
@@ -1511,8 +1515,7 @@ bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
 
 // --- Milestone 6b: Symmetric Party Relationships Editor (hero.sav only, US/EU) ---
 
-RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& summary) {
-    RelationshipEditSession edit;
+void initRelationshipEditSessionInPlace(const MiitopiaSaveSummary& summary, RelationshipEditSession& edit) {
     memset(&edit, 0, sizeof(edit));
     for (int a = 0; a < MIITOPIA_PARTY_SLOTS; a++) {
         if (!summary.party[a].occupied) continue;
@@ -1536,6 +1539,11 @@ RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& s
             p.modified = false;
         }
     }
+}
+
+RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& summary) {
+    RelationshipEditSession edit;
+    initRelationshipEditSessionInPlace(summary, edit);
     return edit;
 }
 

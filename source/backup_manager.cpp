@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <ctype.h>
 #include <dirent.h>
+#include <memory>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -598,26 +599,26 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
     TxResult res;
 
     // Gate 1: validate the payload before creating any journal or touching target.
-    MiitopiaSaveSummary newSummary;
-    memset(&newSummary, 0, sizeof(newSummary));
-    if (!validateAndParseSave(newRaw, target.hintRegion, target.type, newSummary)) {
+    std::unique_ptr<MiitopiaSaveSummary> newSummary(new MiitopiaSaveSummary());
+    memset(newSummary.get(), 0, sizeof(MiitopiaSaveSummary));
+    if (!validateAndParseSave(newRaw, target.hintRegion, target.type, *newSummary)) {
         snprintf(res.message, sizeof(res.message),
-                 "Aborted: payload failed validation (%.140s).", newSummary.refusalReason);
+                 "Aborted: payload failed validation (%.140s).", newSummary->refusalReason);
         return res;
     }
-    if (!newSummary.regionWriteSupported) {
+    if (!newSummary->regionWriteSupported) {
         snprintf(res.message, sizeof(res.message),
                  "Aborted: %s saves are read-only in v1.",
-                 getRegionCode(newSummary.detectedRegion));
+                 getRegionCode(newSummary->detectedRegion));
         return res;
     }
 
     // Gate 2: re-verify backup manifest and all 7 SHA-256 hashes before touching target.
-    BackupRecord backupRec;
+    std::unique_ptr<BackupRecord> backupRec(new BackupRecord());
     RawSaveFolder verifiedBackupRaw;
     std::string backupErr;
-    if (!loadBackupManifest(verifiedBackupDir, backupRec) ||
-        !verifyBackupFolder(backupRec, verifiedBackupRaw, backupErr)) {
+    if (!loadBackupManifest(verifiedBackupDir, *backupRec) ||
+        !verifyBackupFolder(*backupRec, verifiedBackupRaw, backupErr)) {
         snprintf(res.message, sizeof(res.message),
                  "Aborted: backup verification failed (%.120s).",
                  backupErr.empty() ? "invalid manifest" : backupErr.c_str());
@@ -630,7 +631,7 @@ TxResult executeTransactionalSaveWrite(const MtseStoragePaths& paths,
     computeFolderSha256(newRaw, postSha);
 
     // Gate 3: persist write-ahead recovery journal before modifying target.
-    if (!writePendingTxJournal(paths, target, newSummary.detectedRegion,
+    if (!writePendingTxJournal(paths, target, newSummary->detectedRegion,
                                verifiedBackupDir, operationName, preSha, postSha)) {
         snprintf(res.message, sizeof(res.message),
                  "Aborted: failed to write pending_tx.txt recovery journal.");

@@ -341,6 +341,7 @@ struct HeroMiiEditSession {
 };
 
 HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary);
+void initHeroMiiEditSessionInPlace(int slotIndex, const MiitopiaSaveSummary& summary, HeroMiiEditSession& out);
 bool setHeroEditName(HeroMiiEditSession& edit, const char* utf8Name);
 void setHeroEditWarCry(HeroMiiEditSession& edit, const char* utf8WarCry);
 void stepHeroEditPersonality(HeroMiiEditSession& edit, int delta);
@@ -385,6 +386,7 @@ struct RelationshipEditSession {
 };
 
 RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& summary);
+void initRelationshipEditSessionInPlace(const MiitopiaSaveSummary& summary, RelationshipEditSession& out);
 void stepRelationshipPair(RelationshipEditSession& edit, int pairIndex, int delta);
 void setRelationshipPairMax(RelationshipEditSession& edit, int pairIndex);
 void revertRelationshipPair(RelationshipEditSession& edit, int pairIndex);

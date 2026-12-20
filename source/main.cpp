@@ -312,9 +312,9 @@ int main(int argc, char** argv) {
     static GrubEditSession grubSession;
     grubSession = initGrubEditSession(summary);
     static HeroMiiEditSession heroSession;
-    heroSession = initHeroMiiEditSession(0, summary);
+    initHeroMiiEditSessionInPlace(0, summary, heroSession);
     static RelationshipEditSession relSession;
-    relSession = initRelationshipEditSession(summary);
+    initRelationshipEditSessionInPlace(summary, relSession);
     GrubFilterMode grubFilter = GRUB_FILTER_ALL;
     std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
@@ -991,7 +991,7 @@ int main(int argc, char** argv) {
                              "JP saves are read-only in this release.");
                 } else {
                     partyReturnCursor = cursorIndex;
-                    heroSession = initHeroMiiEditSession(cursorIndex, summary);
+                    initHeroMiiEditSessionInPlace(cursorIndex, summary, heroSession);
                     cursorIndex = 0;
                     scrollOffset = 0;
                     repeatKeyMask = 0;
@@ -1004,7 +1004,7 @@ int main(int argc, char** argv) {
                     snprintf(statusToast, sizeof(statusToast),
                              "JP saves are read-only in this release.");
                 } else {
-                    relSession = initRelationshipEditSession(summary);
+                    initRelationshipEditSessionInPlace(summary, relSession);
                     if (relSession.pairCount == 0) {
                         snprintf(statusToast, sizeof(statusToast),
                                  "Need at least 2 party Miis for relationships.");
