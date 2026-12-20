@@ -8,6 +8,12 @@
 #include <string.h>
 #include <vector>
 
+// Override libctru's 32 KB default main-thread stack to 256 KB so deep
+// save-commit / backup / SHA-256 call stacks never overflow below 0x08000000.
+extern "C" {
+    u32 __stacksize__ = 256u * 1024u;
+}
+
 static const int SUMMARY_ROW_COUNT = 14;
 static const int HERO_EDIT_ROW_COUNT = 11;
 static const u32 STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN | KEY_L | KEY_R;
@@ -287,21 +293,28 @@ int main(int argc, char** argv) {
     std::vector<SaveSourceInfo> sources;
     int selectedSourceIdx = -1;
     RawSaveFolder currentRaw;
-    MiitopiaSaveSummary summary;
+    static MiitopiaSaveSummary summary;
     memset(&summary, 0, sizeof(summary));
-    PendingTransaction pendingTx;
+    static PendingTransaction pendingTx;
+    pendingTx = PendingTransaction();
     std::vector<BackupRecord> compatibleBackups;
-    BackupRecord selectedBackup;
+    static BackupRecord selectedBackup;
+    selectedBackup = BackupRecord();
     int incompleteBackupCount = 0;
     int backupCountForSource = 0;
     bool hasRawAttempt = false;
     char statusToast[96] = "";
 
-    ResourceEditSession editSession = initResourceEditSession(RES_GOLD, summary);
-    SprinkleEditSession sprinkleSession = initSprinkleEditSession(summary);
-    GrubEditSession grubSession = initGrubEditSession(summary);
-    HeroMiiEditSession heroSession = initHeroMiiEditSession(0, summary);
-    RelationshipEditSession relSession = initRelationshipEditSession(summary);
+    static ResourceEditSession editSession;
+    editSession = initResourceEditSession(RES_GOLD, summary);
+    static SprinkleEditSession sprinkleSession;
+    sprinkleSession = initSprinkleEditSession(summary);
+    static GrubEditSession grubSession;
+    grubSession = initGrubEditSession(summary);
+    static HeroMiiEditSession heroSession;
+    heroSession = initHeroMiiEditSession(0, summary);
+    static RelationshipEditSession relSession;
+    relSession = initRelationshipEditSession(summary);
     GrubFilterMode grubFilter = GRUB_FILTER_ALL;
     std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
