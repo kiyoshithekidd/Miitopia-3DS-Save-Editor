@@ -1933,14 +1933,16 @@ static void testM6aHeroEditSessionStagingRevertAndTravelerGuard() {
     assert(edit.levelEditable);
     assert(!canConfirmHeroEdit(edit));
 
-    // Empty name rejected; valid name accepted; empty war cry accepted
+    // Empty name rejected; valid name accepted; empty war cry accepted (different from "Let us go!")
     assert(!setHeroEditName(edit, ""));
     assert(setHeroEditName(edit, "HeroMax"));
     assert(edit.nameModified);
     setHeroEditWarCry(edit, "Charge!");
     assert(edit.warCryModified);
     setHeroEditWarCry(edit, "");
-    assert(!edit.warCryModified); // original was empty
+    assert(edit.warCryModified);
+    setHeroEditWarCry(edit, "Let us go!");
+    assert(!edit.warCryModified); // matches original war cry
 
     // Personality wraps 0..6
     stepHeroEditPersonality(edit, -3); // 2 -> 6 (Cautious)
@@ -2007,7 +2009,7 @@ static void testM6aCommitHeroMiiEditEndToEndAndJpRefusal() {
     assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, sum));
 
     HeroMiiEditSession edit = initHeroMiiEditSession(0, sum);
-    assert(setHeroEditName(edit, "Kiyoshi"));
+    assert(setHeroEditName(edit, "Yoshi"));
     setHeroEditWarCry(edit, "Let's go!");
     stepHeroEditPersonality(edit, 2); // 1 -> 3 (Cool)
     stepHeroEditLevel(edit, 12);      // 8 -> 20
@@ -2025,7 +2027,7 @@ static void testM6aCommitHeroMiiEditEndToEndAndJpRefusal() {
     MiitopiaSaveSummary afterSum;
     assert(loadRawSaveFromDir(saveDir.c_str(), afterWrite));
     assert(validateAndParseSave(afterWrite, REGION_US, SOURCE_CHECKPOINT, afterSum));
-    assert(strcmp(afterSum.party[0].nameUtf8, "Kiyoshi") == 0);
+    assert(strcmp(afterSum.party[0].nameUtf8, "Yoshi") == 0);
     assert(strcmp(afterSum.party[0].warCryUtf8, "Let's go!") == 0);
     assert(afterSum.party[0].personalityId == 3u);
     assert(afterSum.party[0].level == 20u);
