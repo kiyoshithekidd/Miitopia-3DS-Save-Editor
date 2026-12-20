@@ -1,4 +1,5 @@
 #include "backup_manager.h"
+#include "equipment_catalog.h"
 #include "miitopia_grub_names.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
@@ -30,6 +31,8 @@ enum MenuState {
     STATE_CONFIRM_HERO_MII,
     STATE_EDIT_RELATIONSHIPS,
     STATE_CONFIRM_RELATIONSHIPS,
+    STATE_EDIT_EQUIPMENT,
+    STATE_CONFIRM_EQUIPMENT,
     STATE_FILE_DETAILS,
     STATE_BACKUP_BROWSER,
     STATE_CONFIRM_RESTORE,
@@ -134,9 +137,23 @@ static int buildTouchButtons(MenuState state,
         return 5;
     }
 
+    if (state == STATE_EDIT_EQUIPMENT) {
+        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_A,      "Own",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_X,      "Equip",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_Y,      "Appear",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_SELECT, "Review",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,      "Cancel",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 5;
+    }
+
     if (state == STATE_CONFIRM_EDIT || state == STATE_CONFIRM_SPRINKLES ||
         state == STATE_CONFIRM_GRUB || state == STATE_CONFIRM_HERO_MII ||
-        state == STATE_CONFIRM_RELATIONSHIPS) {
+        state == STATE_CONFIRM_RELATIONSHIPS || state == STATE_CONFIRM_EQUIPMENT) {
         outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Save",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
         outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
@@ -216,17 +233,15 @@ static int buildTouchButtons(MenuState state,
     }
 
     if (state == STATE_PARTY_LIST) {
-        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DUP,   "Up",
-                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
-        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DDOWN, "Down",
-                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
-        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_A,     "Edit",
+        outBtns[0] = {12.0f,  186.0f, 68.0f, 36.0f, KEY_A,     "Edit",
                       Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
-        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_X,     "Rels",
+        outBtns[1] = {88.0f,  186.0f, 68.0f, 36.0f, KEY_Y,     "Gear",
                       Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
-        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,     "Back",
+        outBtns[2] = {164.0f, 186.0f, 68.0f, 36.0f, KEY_X,     "Rels",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[3] = {240.0f, 186.0f, 68.0f, 36.0f, KEY_B,     "Back",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
-        return 5;
+        return 4;
     }
 
     if (state == STATE_FILE_DETAILS) {
@@ -315,6 +330,10 @@ int main(int argc, char** argv) {
     initHeroMiiEditSessionInPlace(0, summary, heroSession);
     static RelationshipEditSession relSession;
     initRelationshipEditSessionInPlace(summary, relSession);
+    static EquipmentEditSession equipSession;
+    initEquipmentEditSessionInPlace(0, summary, equipSession);
+    u8 equipJobId = 0;
+    bool equipClothingTab = false;
     GrubFilterMode grubFilter = GRUB_FILTER_ALL;
     std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
@@ -999,6 +1018,29 @@ int main(int argc, char** argv) {
                     statusToast[0] = '\0';
                     state = STATE_EDIT_HERO_MII;
                 }
+            } else if (kDown & KEY_Y) {
+                const PartyMiiSummary& p = summary.party[cursorIndex];
+                if (!p.occupied) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Slot %d is empty (no equipment).", cursorIndex + 1);
+                } else if (!summary.regionWriteSupported) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "JP saves are read-only in this release.");
+                } else if (p.jobId >= (u8)MIITOPIA_EQUIP_JOB_SLOTS) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Traveler slot has no standard job gear.");
+                } else {
+                    partyReturnCursor = cursorIndex;
+                    initEquipmentEditSessionInPlace(cursorIndex, summary, equipSession);
+                    equipJobId = p.jobId;
+                    equipClothingTab = false;
+                    cursorIndex = 0;
+                    scrollOffset = 0;
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_EDIT_EQUIPMENT;
+                }
             } else if (kDown & KEY_X) {
                 if (!summary.regionWriteSupported) {
                     snprintf(statusToast, sizeof(statusToast),
@@ -1275,6 +1317,125 @@ int main(int argc, char** argv) {
                         } else {
                             snprintf(statusToast, sizeof(statusToast),
                                      "Relationships saved & verified 7/7!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_PARTY_LIST;
+                    cursorIndex = partyReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
+        } else if (state == STATE_EDIT_EQUIPMENT) {
+            int itemCount = equipClothingTab
+                ? getClothingCountForJob(equipJobId)
+                : getWeaponCountForJob(equipJobId);
+            if (itemCount < 1) itemCount = 1;
+            adjustListNav(kDown, itemCount, cursorIndex, scrollOffset);
+
+            if (kDown & (KEY_DLEFT | KEY_DRIGHT)) {
+                equipClothingTab = !equipClothingTab;
+                cursorIndex = 0;
+                scrollOffset = 0;
+                statusToast[0] = '\0';
+            } else if (kDown & KEY_L) {
+                equipJobId = (equipJobId == 0u) ? (u8)(MIITOPIA_EQUIP_JOB_SLOTS - 1) : (u8)(equipJobId - 1u);
+                cursorIndex = 0;
+                scrollOffset = 0;
+                statusToast[0] = '\0';
+            } else if (kDown & KEY_R) {
+                equipJobId = (u8)((equipJobId + 1u) % (u8)MIITOPIA_EQUIP_JOB_SLOTS);
+                cursorIndex = 0;
+                scrollOffset = 0;
+                statusToast[0] = '\0';
+            } else if (kDown & KEY_A) {
+                const EquipmentItemInfo* info = equipClothingTab
+                    ? getClothingInfo(equipJobId, cursorIndex)
+                    : getWeaponInfo(equipJobId, cursorIndex);
+                if (info) {
+                    if (!toggleEquipmentOwned(equipSession, equipJobId, equipClothingTab, info->id)) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Cannot un-own equipped or appearance item.");
+                    } else {
+                        bool nowOwned = isEquipmentItemOwned(equipSession, equipJobId, equipClothingTab, info->id);
+                        snprintf(statusToast, sizeof(statusToast), "%s: %.40s",
+                                 nowOwned ? "Owned" : "Un-owned", info->name);
+                    }
+                }
+            } else if (kDown & KEY_X) {
+                const EquipmentItemInfo* info = equipClothingTab
+                    ? getClothingInfo(equipJobId, cursorIndex)
+                    : getWeaponInfo(equipJobId, cursorIndex);
+                if (info) {
+                    setEquipmentEquipped(equipSession, equipJobId, equipClothingTab, info->id);
+                    snprintf(statusToast, sizeof(statusToast), "Equipped (+owned): %.40s", info->name);
+                }
+            } else if (kDown & KEY_Y) {
+                const EquipmentItemInfo* info = equipClothingTab
+                    ? getClothingInfo(equipJobId, cursorIndex)
+                    : getWeaponInfo(equipJobId, cursorIndex);
+                if (info) {
+                    setEquipmentAppearance(equipSession, equipJobId, equipClothingTab, info->id);
+                    snprintf(statusToast, sizeof(statusToast), "Appearance (+owned): %.40s", info->name);
+                }
+            } else if (kDown & KEY_SELECT) {
+                if (!canConfirmEquipmentEdit(equipSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No gear changes yet. Edit or [B] Cancel.");
+                } else {
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_EQUIPMENT;
+                }
+            } else if (kDown & KEY_B) {
+                state = STATE_PARTY_LIST;
+                cursorIndex = partyReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Equipment cancelled. Save untouched.");
+            }
+        } else if (state == STATE_CONFIRM_EQUIPMENT) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_EQUIPMENT;
+                snprintf(statusToast, sizeof(statusToast), "Back to Equipment (not saved yet).");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Equipment...",
+                                "Backing up, writing hero.sav + common.sav...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitEquipmentEdit(storagePaths, activeSrc,
+                                                  currentRaw, summary,
+                                                  equipSession,
+                                                  sessionBackedUp,
+                                                  sessionBackupDir,
+                                                  createdNewBackup,
+                                                  createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_PARTY_LIST;
+                        cursorIndex = partyReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Gear saved! Bak: %.34s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Gear saved & verified 7/7!");
                         }
                     } else {
                         state = STATE_REFUSED;
@@ -1919,7 +2080,7 @@ int main(int argc, char** argv) {
                          : "hero.sav (10 Inn Slots) - Read-Only");
             snprintf(bottomHint, sizeof(bottomHint), "%s",
                      summary.regionWriteSupported
-                         ? "[A] Edit Mii (Name/Class/Lv/Grub)  [X] Relationships\n[Up/Down] Scroll Party   [B] Back"
+                         ? "[A] Edit Mii   [Y] Equipment   [X] Relationships\n[Up/Down] Scroll Party   [B] Back"
                          : "[Up/Down] Scroll Party   [B] Back\n[START] Exit");
         } else if (state == STATE_EDIT_HERO_MII) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
@@ -2247,6 +2408,145 @@ int main(int argc, char** argv) {
             snprintf(bottomHint, sizeof(bottomHint),
                      "[A] Confirm & Save hero.sav\n"
                      "[B] Back to Relationships (No Write)\n"
+                     "[START] Exit");
+        } else if (state == STATE_EDIT_EQUIPMENT) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            int itemCount = equipClothingTab
+                ? getClothingCountForJob(equipJobId)
+                : getWeaponCountForJob(equipJobId);
+            u8 eqId  = equipClothingTab ? equipSession.stagedEquippedClothing[equipJobId]
+                                        : equipSession.stagedEquippedWeapon[equipJobId];
+            u8 appId = equipClothingTab ? equipSession.stagedAppearanceClothing[equipJobId]
+                                        : equipSession.stagedAppearanceWeapon[equipJobId];
+            for (int i = 0; i < itemCount; i++) {
+                const EquipmentItemInfo* info = equipClothingTab
+                    ? getClothingInfo(equipJobId, i)
+                    : getWeaponInfo(equipJobId, i);
+                if (!info) continue;
+                bool owned = isEquipmentItemOwned(equipSession, equipJobId, equipClothingTab, info->id);
+                bool isEq  = (eqId == info->id);
+                bool isApp = (appId == info->id);
+
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "[%c] %.34s",
+                         owned ? 'x' : ' ', info->name);
+                char badge[8];
+                snprintf(badge, sizeof(badge), "%s%s",
+                         isEq ? "E" : "", isApp ? (isEq ? "/A" : "A") : "");
+                if (equipClothingTab) {
+                    if (badge[0]) {
+                        snprintf(r.value, sizeof(r.value), "[%s] DEF+%u", badge, (unsigned)info->def);
+                    } else {
+                        snprintf(r.value, sizeof(r.value), "DEF+%u", (unsigned)info->def);
+                    }
+                } else {
+                    if (info->mag > 0u) {
+                        if (badge[0]) {
+                            snprintf(r.value, sizeof(r.value), "[%s] A+%u M+%u",
+                                     badge, (unsigned)info->atk, (unsigned)info->mag);
+                        } else {
+                            snprintf(r.value, sizeof(r.value), "A+%u M+%u",
+                                     (unsigned)info->atk, (unsigned)info->mag);
+                        }
+                    } else {
+                        if (badge[0]) {
+                            snprintf(r.value, sizeof(r.value), "[%s] ATK+%u", badge, (unsigned)info->atk);
+                        } else {
+                            snprintf(r.value, sizeof(r.value), "ATK+%u", (unsigned)info->atk);
+                        }
+                    }
+                }
+                r.valueColor = (isEq || isApp) ? Theme::colOkGreen()
+                                               : (owned ? Theme::colHeader() : Theme::colTextMuted());
+                r.icon = UI_ICON_PARTY;
+                rows.push_back(r);
+            }
+
+            char titleBuf[64];
+            snprintf(titleBuf, sizeof(titleBuf), "%.10s: %s %s%s",
+                     equipSession.miiNameUtf8[0] ? equipSession.miiNameUtf8 : "Mii",
+                     getJobName(equipJobId),
+                     equipClothingTab ? "Outfits" : "Weapons",
+                     (equipJobId == equipSession.activeJobId) ? "*" : "");
+            drawTopListFrame(ui, titleBuf,
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+
+            const char* eqName  = equipClothingTab ? getClothingName(equipJobId, eqId)
+                                                   : getWeaponName(equipJobId, eqId);
+            const char* appName = equipClothingTab ? getClothingName(equipJobId, appId)
+                                                   : getWeaponName(equipJobId, appId);
+            int totalMod = countEquipmentChanges(equipSession);
+            int ownedCnt = countOwnedEquipmentForJob(equipSession, equipJobId, equipClothingTab);
+            snprintf(statusBanner, sizeof(statusBanner),
+                     "E:%.13s | A:%.13s (%d/%d)",
+                     eqName, appName, ownedCnt, itemCount);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Own  [X] Equip  [Y] Appear  [</>] %s\n"
+                     "[L/R] Job  [SEL] Review (%d)  [B] Cancel",
+                     equipClothingTab ? "Weapons" : "Outfits", totalMod);
+        } else if (state == STATE_CONFIRM_EQUIPMENT) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+
+            int totalMod = countEquipmentChanges(equipSession);
+            char miiVal[48];
+            snprintf(miiVal, sizeof(miiVal), "%.20s (%d change%s)",
+                     equipSession.miiNameUtf8[0] ? equipSession.miiNameUtf8 : "(Unnamed)",
+                     totalMod, (totalMod == 1) ? "" : "s");
+            pushInfo("Mii & Changes", miiVal, Theme::colOkGreen(), UI_ICON_PARTY);
+
+            int shown = 0;
+            for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS && shown < 3; j++) {
+                int jMod = countEquipmentChangesForJob(equipSession, (u8)j);
+                if (jMod > 0) {
+                    char jobVal[48];
+                    bool eqW = (equipSession.stagedEquippedWeapon[j] != equipSession.origEquippedWeapon[j]);
+                    bool eqC = (equipSession.stagedEquippedClothing[j] != equipSession.origEquippedClothing[j]);
+                    bool apW = (equipSession.stagedAppearanceWeapon[j] != equipSession.origAppearanceWeapon[j]);
+                    bool apC = (equipSession.stagedAppearanceClothing[j] != equipSession.origAppearanceClothing[j]);
+                    snprintf(jobVal, sizeof(jobVal), "%d chg%s%s%s%s",
+                             jMod,
+                             eqW ? " EqW" : "", eqC ? " EqC" : "",
+                             apW ? " ApW" : "", apC ? " ApC" : "");
+                    pushInfo(getJobName((u8)j), jobVal, Theme::colOkGreen());
+                    shown++;
+                }
+            }
+            pushInfo("Files Written", "hero.sav + common.sav (catalog OR)", Theme::colHeader(), UI_ICON_FILES);
+            char backupStat[48];
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
+
+            drawTopDetailCardFrame(ui, "Confirm Equipment Edit",
+                                   "Save Gear & Catalog?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write hero.sav + common.sav & verify 7/7 SHA-256. "
+                                   "Press [B] to go back without writing.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Equipment Change(s)", totalMod);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm & Save hero.sav + common.sav\n"
+                     "[B] Back to Equipment (No Write)\n"
                      "[START] Exit");
         } else if (state == STATE_FILE_DETAILS) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
