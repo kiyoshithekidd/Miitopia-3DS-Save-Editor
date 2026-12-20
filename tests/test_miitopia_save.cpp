@@ -2079,6 +2079,201 @@ static void testM6aCommitHeroMiiEditEndToEndAndJpRefusal() {
     printf("[PASS] testM6aCommitHeroMiiEditEndToEndAndJpRefusal\n");
 }
 
+static void testM6bClassSwitchingZeroExpWarningAndPopStarSharedExp() {
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 6u);
+    // Slot 0: Warrior (0) with 500 EXP (Lv.5), Pop Star EXP slot 4 has 1870 (Lv.8), Elf slot 13 has 0 EXP
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_EXP + 0u * 4u, 500u);
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_EXP + 4u * 4u, 1870u);
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_EXP + 13u * 4u, 0u);
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    // Slot 5 is Traveler (0xFF) -> jobEditable must be false
+    HeroMiiEditSession trav = initHeroMiiEditSession(5, sum);
+    assert(!trav.jobEditable);
+    stepHeroEditJob(trav, 1);
+    assert(!trav.jobModified && trav.stagedJobId == 0xFFu);
+
+    // Slot 0: Warrior -> Pop Star (M) (4) has 1870 EXP -> switchedToZeroExpJob must be false
+    HeroMiiEditSession edit = initHeroMiiEditSession(0, sum);
+    assert(edit.jobEditable && edit.originalJobId == 0u);
+    stepHeroEditJob(edit, 4); // 0 -> 4 Pop Star (M)
+    assert(edit.stagedJobId == 4u && edit.jobModified);
+    assert(!edit.switchedToZeroExpJob);
+    assert(edit.stagedLevel == 8u && edit.stagedActiveExp == 1870u);
+
+    // Pop Star (F) (5) shares EXP index 4 (1870 EXP, Lv.8)
+    stepHeroEditJob(edit, 1); // 4 -> 5 Pop Star (F)
+    assert(edit.stagedJobId == 5u && !edit.switchedToZeroExpJob);
+    assert(edit.stagedLevel == 8u && edit.stagedActiveExp == 1870u);
+
+    // Switch to Elf (14) which has 0 EXP -> switchedToZeroExpJob must be true
+    stepHeroEditJob(edit, 9); // 5 -> 14 Elf
+    assert(edit.stagedJobId == 14u && edit.switchedToZeroExpJob);
+    assert(edit.stagedLevel == 1u && edit.stagedActiveExp == 0u);
+
+    // Wrap-around from 14 + 1 -> 0 (original Warrior -> jobModified false)
+    stepHeroEditJob(edit, 1);
+    assert(edit.stagedJobId == 0u && !edit.jobModified && !edit.switchedToZeroExpJob);
+    assert(edit.stagedActiveExp == 500u);
+
+    // Switch to Elf (14) and bump Elf level to 10; apply and confirm Warrior EXP stays 500!
+    stepHeroEditJob(edit, -1); // 0 -> 14 Elf
+    assert(edit.stagedJobId == 14u && edit.switchedToZeroExpJob);
+    stepHeroEditLevel(edit, 9); // Lv.1 -> Lv.10
+    assert(edit.levelModified && edit.stagedLevel == 10u);
+
+    RawSaveFolder outRaw;
+    std::string err;
+    assert(applyHeroMiiEditToRaw(raw, edit, outRaw, err));
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_JOB] == 14u);
+    assert(readU32LE(outRaw.files[1].bytes, HERO_OFF_WEST_EXP + 0u * 4u) == 500u);
+    assert(readU32LE(outRaw.files[1].bytes, HERO_OFF_WEST_EXP + 13u * 4u) == levelToExp(10u));
+
+    printf("[PASS] testM6bClassSwitchingZeroExpWarningAndPopStarSharedExp\n");
+}
+
+static void testM6bRelationshipLevelMathAndPairGeneration() {
+    assert(relLevelToExp(1) == 0u);
+    assert(relLevelToExp(2) == 5u);
+    assert(relLevelToExp(10) == 45u);
+    assert(relLevelToExp(99) == 490u);
+    assert(relLevelToExp(200) == 490u);
+    assert(relExpToLevel(0u) == 1u);
+    assert(relExpToLevel(4u) == 1u);
+    assert(relExpToLevel(5u) == 2u);
+    assert(relExpToLevel(490u) == 99u);
+    assert(relExpToLevel(9999u) == 99u);
+    for (u8 lv = 1; lv <= MAX_REL_LEVEL; lv++) {
+        assert(relExpToLevel(relLevelToExp(lv)) == lv);
+    }
+
+    // 4 occupied party Miis -> 4*3/2 = 6 pairs
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 4u);
+    // Asymmetric pair (0,1): 0->1 = 30, 1->0 = 23 (avg 26 -> Lv.6)
+    writeU16LE(raw.files[1].bytes, 0u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 1u * 2u, 30u);
+    writeU16LE(raw.files[1].bytes, 1u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 0u * 2u, 23u);
+    // Symmetric pair (0,2): 0->2 = 45, 2->0 = 45 (Lv.10)
+    writeU16LE(raw.files[1].bytes, 0u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 2u * 2u, 45u);
+    writeU16LE(raw.files[1].bytes, 2u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 0u * 2u, 45u);
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+    RelationshipEditSession edit = initRelationshipEditSession(sum);
+    assert(edit.pairCount == 6);
+    assert(edit.pairs[0].slotA == 0 && edit.pairs[0].slotB == 1);
+    assert(edit.pairs[0].originallyAsymmetric);
+    assert(edit.pairs[0].originalLevel == 6u);
+    assert(edit.pairs[1].slotA == 0 && edit.pairs[1].slotB == 2);
+    assert(!edit.pairs[1].originallyAsymmetric && edit.pairs[1].originalLevel == 10u);
+
+    assert(!canConfirmRelationshipEdit(edit));
+    stepRelationshipPair(edit, 0, 14); // 6 -> 20 (95 EXP)
+    assert(edit.pairs[0].modified && edit.pairs[0].stagedLevel == 20u && edit.pairs[0].stagedExp == 95u);
+    setRelationshipPairMax(edit, 1);   // 10 -> 99 (490 EXP)
+    assert(edit.pairs[1].modified && edit.pairs[1].stagedLevel == 99u && edit.pairs[1].stagedExp == 490u);
+    assert(countModifiedRelationships(edit) == 2 && canConfirmRelationshipEdit(edit));
+
+    revertRelationshipPair(edit, 0);
+    assert(countModifiedRelationships(edit) == 1 && !edit.pairs[0].modified);
+    revertAllRelationshipEdits(edit);
+    assert(countModifiedRelationships(edit) == 0 && !canConfirmRelationshipEdit(edit));
+
+    // Single occupied Mii -> 0 pairs
+    RawSaveFolder solo = makeSyntheticSave(false, 0, 1u);
+    MiitopiaSaveSummary soloSum;
+    assert(validateAndParseSave(solo, REGION_US, SOURCE_CHECKPOINT, soloSum));
+    RelationshipEditSession soloEdit = initRelationshipEditSession(soloSum);
+    assert(soloEdit.pairCount == 0);
+
+    printf("[PASS] testM6bRelationshipLevelMathAndPairGeneration\n");
+}
+
+static void testM6bCommitRelationshipBatchSymmetricAndJpRefusal() {
+    std::string root = "/tmp/mtse_test_m6b_rel_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/us_save";
+
+    RawSaveFolder baseRaw = makeSyntheticSave(false, 0, 4u);
+    // Pair (0,1): asymmetric (30 / 23) -> will edit to Lv.25 (120 EXP both ways)
+    writeU16LE(baseRaw.files[1].bytes, 0u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 1u * 2u, 30u);
+    writeU16LE(baseRaw.files[1].bytes, 1u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 0u * 2u, 23u);
+    // Pair (2,3): asymmetric (17 / 11) -> untouched, must remain exact bytes!
+    writeU16LE(baseRaw.files[1].bytes, 2u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 3u * 2u, 17u);
+    writeU16LE(baseRaw.files[1].bytes, 3u * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + 2u * 2u, 11u);
+    writeSaveFolderToDisk(saveDir, baseRaw);
+
+    SaveSourceInfo target = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                           "Checkpoint (US)", "M6bRel", saveDir);
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    RelationshipEditSession edit = initRelationshipEditSession(sum);
+    stepRelationshipPair(edit, 0, 19); // Lv.6 -> Lv.25 (120 EXP)
+    assert(edit.pairs[0].stagedLevel == 25u && edit.pairs[0].stagedExp == 120u);
+
+    bool sessBak = false;
+    std::string sessBakDir;
+    bool createdBak = false;
+    std::string bakName;
+    TxResult tx = commitRelationshipBatchEdit(paths, target, baseRaw, sum, edit,
+                                              sessBak, sessBakDir, createdBak, bakName);
+    assert(tx.ok && tx.verifiedCount == MIITOPIA_FILE_COUNT && createdBak);
+
+    RawSaveFolder afterWrite;
+    MiitopiaSaveSummary afterSum;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterWrite));
+    assert(validateAndParseSave(afterWrite, REGION_US, SOURCE_CHECKPOINT, afterSum));
+
+    // Both directions of (0,1) must be 120
+    assert(afterSum.party[0].relationshipExp[1] == 120u);
+    assert(afterSum.party[1].relationshipExp[0] == 120u);
+    // Untouched asymmetric pair (2,3) must remain exact (17 / 11)
+    assert(afterSum.party[2].relationshipExp[3] == 17u);
+    assert(afterSum.party[3].relationshipExp[2] == 11u);
+    // Other 6 files must be byte-identical
+    for (int f = 0; f < MIITOPIA_FILE_COUNT; f++) {
+        if (f == 1) continue;
+        assert(afterWrite.files[f].bytes == baseRaw.files[f].bytes);
+    }
+
+    // Restore backup -> exact byte identity
+    BackupRecord bakRec;
+    assert(loadBackupManifest(sessBakDir, bakRec));
+    TxResult rest = restoreFromBackup(paths, target, REGION_US, bakRec);
+    assert(rest.ok && rest.verifiedCount == MIITOPIA_FILE_COUNT);
+    RawSaveFolder afterRestore;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterRestore));
+    assert(foldersByteEqual(afterRestore, baseRaw));
+
+    // JP refusal with zero side effects
+    std::string jpDir = root + "/jp_save";
+    MtseStoragePaths jpPaths = makeMtsePaths(root + "/mtse_jp");
+    RawSaveFolder jpRaw = makeSyntheticSave(true, 0, 4u);
+    writeSaveFolderToDisk(jpDir, jpRaw);
+    SaveSourceInfo jpSrc = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP,
+                                          "Checkpoint (JP)", "jp", jpDir);
+    MiitopiaSaveSummary jpSum;
+    assert(validateAndParseSave(jpRaw, REGION_JP, SOURCE_CHECKPOINT, jpSum));
+    RelationshipEditSession jpEdit = initRelationshipEditSession(jpSum);
+    setRelationshipPairMax(jpEdit, 0);
+    bool jpBak = false;
+    std::string jpBakDir;
+    bool jpCreated = false;
+    std::string jpBakName;
+    TxResult jpTx = commitRelationshipBatchEdit(jpPaths, jpSrc, jpRaw, jpSum, jpEdit,
+                                                jpBak, jpBakDir, jpCreated, jpBakName);
+    assert(!jpTx.ok && !jpCreated);
+    RawSaveFolder jpAfter;
+    assert(loadRawSaveFromDir(jpDir.c_str(), jpAfter));
+    assert(foldersByteEqual(jpAfter, jpRaw));
+
+    rmRf(root);
+    printf("[PASS] testM6bCommitRelationshipBatchSymmetricAndJpRefusal\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -2116,6 +2311,9 @@ int main() {
     testM6aFoodExpTableAndLevelThresholds();
     testM6aHeroEditSessionStagingRevertAndTravelerGuard();
     testM6aCommitHeroMiiEditEndToEndAndJpRefusal();
+    testM6bClassSwitchingZeroExpWarningAndPopStarSharedExp();
+    testM6bRelationshipLevelMathAndPairGeneration();
+    testM6bCommitRelationshipBatchSymmetricAndJpRefusal();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }
