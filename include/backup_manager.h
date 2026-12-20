@@ -159,6 +159,16 @@ TxResult commitRelationshipBatchEdit(const MtseStoragePaths& paths,
                                      bool& outCreatedNewBackup,
                                      std::string& outBackupFolderName);
 
+TxResult commitEquipmentEdit(const MtseStoragePaths& paths,
+                             const SaveSourceInfo& target,
+                             const RawSaveFolder& currentRaw,
+                             const MiitopiaSaveSummary& currentSummary,
+                             const EquipmentEditSession& edit,
+                             bool& inOutSessionBackedUp,
+                             std::string& inOutSessionBackupDir,
+                             bool& outCreatedNewBackup,
+                             std::string& outBackupFolderName);
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,

@@ -58,6 +58,15 @@ static const u32 HERO_OFF_WEST_JOB         = 0xC6u;
 static const u32 HERO_OFF_WEST_EXP         = 0xD8u;
 static const u32 HERO_OFF_WEST_FOOD        = 0x114u;
 static const u32 HERO_OFF_WEST_REL         = 0x130u;
+static const u32 HERO_OFF_WEST_EQUIPPED    = 0x280u; // 15 jobs x 4B: [weapon, hat/color, clothing, reserved]
+static const u32 HERO_OFF_WEST_APPEARANCE  = 0x2BCu; // 15 jobs x 4B: [weapon, hat/color, clothing, reserved]
+static const u32 HERO_OFF_WEST_OWNED_WEAP  = 0x2F8u; // 14 x u32 LE owned weapons bitmasks
+static const u32 HERO_OFF_WEST_OWNED_CLOTH = 0x330u; // 14 x u32 LE owned clothing bitmasks
+
+static const u32 COMMON_OFF_EQUIP_WEAP     = 0x0234u; // 14 x u32 LE global weapon catalog bitmasks
+static const u32 COMMON_OFF_EQUIP_CLOTH    = 0x026Cu; // 14 x u32 LE global clothing catalog bitmasks
+static const int MIITOPIA_EQUIP_JOB_SLOTS  = 15;
+static const int MIITOPIA_EQUIP_MASK_COUNT = 14;
 
 static const u32 COMMON_OFF_GOLD    = 0x0024u;
 static const u32 COMMON_OFF_BANANAS = 0x0028u;
@@ -130,6 +139,12 @@ struct PartyMiiSummary {
     u8 foodBonus[MIITOPIA_FOOD_STAT_COUNT];
     bool foodAboveCap[MIITOPIA_FOOD_STAT_COUNT];
     u16 relationshipExp[MIITOPIA_PARTY_SLOTS];
+    u8 equippedWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 equippedClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 appearanceWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 appearanceClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+    u32 ownedWeaponMasks[MIITOPIA_EQUIP_MASK_COUNT];
+    u32 ownedClothingMasks[MIITOPIA_EQUIP_MASK_COUNT];
     u8 cfsdTailBytes[2];
 };
 
@@ -157,6 +172,9 @@ struct MiitopiaSaveSummary {
     u8 grub[MIITOPIA_GRUB_COUNT];
     int ownedGrubTypes;
     bool anyGrubAboveGameCap;
+
+    u32 catalogWeaponMasks[MIITOPIA_EQUIP_MASK_COUNT];
+    u32 catalogClothingMasks[MIITOPIA_EQUIP_MASK_COUNT];
 
     u32 declaredPartyCount;
     u32 declaredVillaCount;
@@ -397,3 +415,62 @@ bool applyRelationshipBatchToRaw(const RawSaveFolder& srcRaw,
                                  const RelationshipEditSession& edit,
                                  RawSaveFolder& outNewRaw,
                                  std::string& outError);
+
+// --- Milestone 7: Single-Mii Equipment Editor (hero.sav + common.sav, US/EU) ---
+
+struct EquipmentEditSession {
+    int slotIndex;
+    char miiNameUtf8[40];
+    u8 activeJobId;
+
+    u8 origEquippedWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 origEquippedClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 origAppearanceWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 origAppearanceClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+
+    u8 stagedEquippedWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 stagedEquippedClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 stagedAppearanceWeapon[MIITOPIA_EQUIP_JOB_SLOTS];
+    u8 stagedAppearanceClothing[MIITOPIA_EQUIP_JOB_SLOTS];
+
+    u32 origOwnedWeaponMasks[MIITOPIA_EQUIP_MASK_COUNT];
+    u32 origOwnedClothingMasks[MIITOPIA_EQUIP_MASK_COUNT];
+    u32 stagedOwnedWeaponMasks[MIITOPIA_EQUIP_MASK_COUNT];
+    u32 stagedOwnedClothingMasks[MIITOPIA_EQUIP_MASK_COUNT];
+};
+
+void initEquipmentEditSessionInPlace(int slotIndex,
+                                     const MiitopiaSaveSummary& summary,
+                                     EquipmentEditSession& out);
+bool isEquipmentItemOwned(const EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId);
+bool isEquipmentItemProtected(const EquipmentEditSession& edit,
+                              u8 jobId,
+                              bool isClothing,
+                              u8 itemId);
+bool toggleEquipmentOwned(EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId);
+void setEquipmentEquipped(EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId);
+void setEquipmentAppearance(EquipmentEditSession& edit,
+                            u8 jobId,
+                            bool isClothing,
+                            u8 itemId);
+void revertEquipmentJob(EquipmentEditSession& edit, u8 jobId);
+void revertAllEquipmentEdits(EquipmentEditSession& edit);
+int countOwnedEquipmentForJob(const EquipmentEditSession& edit,
+                              u8 jobId,
+                              bool isClothing);
+int countEquipmentChangesForJob(const EquipmentEditSession& edit, u8 jobId);
+int countEquipmentChanges(const EquipmentEditSession& edit);
+bool canConfirmEquipmentEdit(const EquipmentEditSession& edit);
+bool applyEquipmentEditToRaw(const RawSaveFolder& srcRaw,
+                             const EquipmentEditSession& edit,
+                             RawSaveFolder& outNewRaw,
+                             std::string& outError);

@@ -1,4 +1,5 @@
 #include "backup_manager.h"
+#include "equipment_catalog.h"
 #include "miitopia_grub_names.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
@@ -2274,6 +2275,214 @@ static void testM6bCommitRelationshipBatchSymmetricAndJpRefusal() {
     printf("[PASS] testM6bCommitRelationshipBatchSymmetricAndJpRefusal\n");
 }
 
+static void testM7EquipmentCatalogIntegrityAndPopStarSplit() {
+    for (u8 j = 0; j < 15u; j++) {
+        assert(getWeaponCountForJob(j) == 20);
+        for (int i = 0; i < 20; i++) {
+            const EquipmentItemInfo* w = getWeaponInfo(j, i);
+            assert(w != nullptr && w->name != nullptr && w->name[0] != '\0');
+            assert(w->id == (u8)i && w->bitIndex == (u8)i);
+        }
+    }
+    assert(getWeaponCountForJob(0xFFu) == 0);
+    assert(getClothingCountForJob(0xFFu) == 0);
+
+    // Clothing counts: Fighter=31, Pop Star M=16 (bits 0..15), Pop Star F=16 (bits 16..31), others=30.
+    assert(getClothingCountForJob(0u) == 31);
+    assert(getClothingCountForJob(4u) == 16);
+    assert(getClothingCountForJob(5u) == 16);
+    for (u8 j = 1u; j < 15u; j++) {
+        if (j == 4u || j == 5u) continue;
+        assert(getClothingCountForJob(j) == 30);
+    }
+
+    // Pop Star M vs F non-overlapping clothing bit indices
+    for (int i = 0; i < 16; i++) {
+        const EquipmentItemInfo* m = getClothingInfo(4u, i);
+        const EquipmentItemInfo* f = getClothingInfo(5u, i);
+        assert(m && f);
+        assert(m->id == (u8)i && m->bitIndex == (u8)i);
+        assert(f->id == (u8)i && f->bitIndex == (u8)(16 + i));
+    }
+
+    // Spot-check RomFS US names
+    assert(strcmp(getWeaponName(0u, 0u), "Squire Sword") == 0);
+    assert(strcmp(getWeaponName(0u, 19u), "Emperor Sword") == 0);
+    assert(strcmp(getClothingName(0u, 0u), "Squire Armor") == 0);
+    assert(strcmp(getClothingName(4u, 0u), "Debutant Threads") == 0);
+    assert(strcmp(getClothingName(5u, 0u), "Debutante Outfit") == 0);
+    printf("[PASS] testM7EquipmentCatalogIntegrityAndPopStarSplit\n");
+}
+
+static void testM7EquipmentSessionAutoOwnProtectionAndRevert() {
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 2u);
+    // Slot 0 (Warrior): owns weapon 0, equipped weapon 0, appearance weapon 0
+    raw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 0u]   = 0u;
+    raw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 0u] = 0u;
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_OWNED_WEAP + 0u, 1u << 0);
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_OWNED_CLOTH + 0u, 1u << 0);
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    EquipmentEditSession edit;
+    initEquipmentEditSessionInPlace(0, sum, edit);
+    assert(!canConfirmEquipmentEdit(edit));
+    assert(isEquipmentItemOwned(edit, 0u, false, 0u));
+    assert(isEquipmentItemProtected(edit, 0u, false, 0u));
+    // Cannot un-own currently equipped/appearance weapon 0
+    assert(!toggleEquipmentOwned(edit, 0u, false, 0u));
+
+    // Equip unowned weapon 19 -> auto-owns bit 19
+    assert(!isEquipmentItemOwned(edit, 0u, false, 19u));
+    setEquipmentEquipped(edit, 0u, false, 19u);
+    assert(isEquipmentItemOwned(edit, 0u, false, 19u));
+    assert(isEquipmentItemProtected(edit, 0u, false, 19u));
+    assert(!toggleEquipmentOwned(edit, 0u, false, 19u));
+
+    // Set appearance to weapon 5 -> auto-owns bit 5, and weapon 0 is no longer protected!
+    setEquipmentAppearance(edit, 0u, false, 5u);
+    assert(isEquipmentItemOwned(edit, 0u, false, 5u));
+    assert(!isEquipmentItemProtected(edit, 0u, false, 0u));
+    assert(toggleEquipmentOwned(edit, 0u, false, 0u));
+    assert(!isEquipmentItemOwned(edit, 0u, false, 0u));
+
+    // Pop Star M (4) and F (5) share weapon mask index 4: equipping weapon 7 on Pop Star F protects it on M too.
+    setEquipmentEquipped(edit, 5u, false, 7u);
+    assert(isEquipmentItemOwned(edit, 4u, false, 7u));
+    assert(isEquipmentItemProtected(edit, 4u, false, 7u));
+    assert(!toggleEquipmentOwned(edit, 4u, false, 7u));
+
+    // Pop Star F clothing uses bits 16..31 without colliding with Pop Star M bits 0..15.
+    setEquipmentEquipped(edit, 5u, true, 3u);
+    assert(isEquipmentItemOwned(edit, 5u, true, 3u));
+    assert((edit.stagedOwnedClothingMasks[4] & (1u << 19)) != 0u);
+    assert(!isEquipmentItemOwned(edit, 4u, true, 3u));
+
+    assert(canConfirmEquipmentEdit(edit));
+    revertAllEquipmentEdits(edit);
+    assert(!canConfirmEquipmentEdit(edit));
+    printf("[PASS] testM7EquipmentSessionAutoOwnProtectionAndRevert\n");
+}
+
+static void testM7EquipmentApplyDualFileAdditiveCatalogAndHatPreservation() {
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 2u);
+    // Seed sentinel hat/color (+1) and reserved (+3) bytes on slot 0 Warrior equipped & appearance
+    raw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 1u]   = 0x05u;
+    raw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 3u]   = 0xA5u;
+    raw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 1u] = 0x07u;
+    raw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 3u] = 0x5Au;
+
+    // Seed Warrior owned weapon bits 0 & 2, and common.sav catalog bits 0, 2, 4 (bit 4 from another Mii)
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_OWNED_WEAP + 0u, (1u << 0) | (1u << 2));
+    writeU32LE(raw.files[0].bytes, COMMON_OFF_EQUIP_WEAP + 0u, (1u << 0) | (1u << 2) | (1u << 4));
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    EquipmentEditSession edit;
+    initEquipmentEditSessionInPlace(0, sum, edit);
+    // Un-own weapon 2, equip weapon 19, set appearance outfit 10
+    assert(toggleEquipmentOwned(edit, 0u, false, 2u));
+    setEquipmentEquipped(edit, 0u, false, 19u);
+    setEquipmentAppearance(edit, 0u, true, 10u);
+
+    RawSaveFolder outRaw;
+    std::string err;
+    assert(applyEquipmentEditToRaw(raw, edit, outRaw, err));
+
+    // Hat/color (+1) and reserved (+3) bytes strictly preserved
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 0u]   == 19u);
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 1u]   == 0x05u);
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_EQUIPPED + 3u]   == 0xA5u);
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 1u] == 0x07u);
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 2u] == 10u);
+    assert(outRaw.files[1].bytes[HERO_OFF_WEST_APPEARANCE + 3u] == 0x5Au);
+
+    // hero.sav reflects un-owned bit 2 and newly owned bit 19
+    u32 heroWeap = readU32LE(outRaw.files[1].bytes, HERO_OFF_WEST_OWNED_WEAP + 0u);
+    assert(heroWeap == ((1u << 0) | (1u << 19)));
+    u32 heroCloth = readU32LE(outRaw.files[1].bytes, HERO_OFF_WEST_OWNED_CLOTH + 0u);
+    assert((heroCloth & (1u << 10)) != 0u);
+
+    // common.sav is additive-only: keeps bits 0, 2, 4 AND adds bit 19 (and outfit bit 10)
+    u32 catWeap = readU32LE(outRaw.files[0].bytes, COMMON_OFF_EQUIP_WEAP + 0u);
+    assert(catWeap == ((1u << 0) | (1u << 2) | (1u << 4) | (1u << 19)));
+    u32 catCloth = readU32LE(outRaw.files[0].bytes, COMMON_OFF_EQUIP_CLOTH + 0u);
+    assert((catCloth & (1u << 10)) != 0u);
+
+    // Files 2..6 completely untouched
+    for (int f = 2; f < MIITOPIA_FILE_COUNT; f++) {
+        assert(outRaw.files[f].bytes == raw.files[f].bytes);
+    }
+    printf("[PASS] testM7EquipmentApplyDualFileAdditiveCatalogAndHatPreservation\n");
+}
+
+static void testM7CommitEquipmentEndToEndAndJpRefusal() {
+    std::string root = makeTempDir("m7_equip_commit");
+    std::string saveDir = root + "/us_save";
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+
+    RawSaveFolder raw = makeSyntheticSave(false, 0, 2u);
+    writeSaveFolderToDisk(saveDir, raw);
+    SaveSourceInfo src = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                        "Checkpoint (US)", "us", saveDir);
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    EquipmentEditSession edit;
+    initEquipmentEditSessionInPlace(0, sum, edit);
+    setEquipmentEquipped(edit, 0u, false, 15u);
+    setEquipmentAppearance(edit, 0u, true, 12u);
+
+    bool sesBak = false;
+    std::string sesBakDir;
+    bool createdBak = false;
+    std::string bakName;
+    TxResult tx = commitEquipmentEdit(paths, src, raw, sum, edit,
+                                      sesBak, sesBakDir, createdBak, bakName);
+    assert(tx.ok && tx.verifiedCount == MIITOPIA_FILE_COUNT);
+    assert(createdBak && sesBak && !bakName.empty());
+
+    // Reload from disk and verify both hero.sav and common.sav persisted
+    RawSaveFolder reloaded;
+    assert(loadRawSaveFromDir(saveDir.c_str(), reloaded));
+    MiitopiaSaveSummary postSum;
+    assert(validateAndParseSave(reloaded, REGION_US, SOURCE_CHECKPOINT, postSum));
+    assert(postSum.party[0].equippedWeapon[0] == 15u);
+    assert(postSum.party[0].appearanceClothing[0] == 12u);
+    assert((postSum.party[0].ownedWeaponMasks[0] & (1u << 15)) != 0u);
+    assert((postSum.catalogWeaponMasks[0] & (1u << 15)) != 0u);
+    assert((postSum.catalogClothingMasks[0] & (1u << 12)) != 0u);
+
+    // JP refusal with zero side effects
+    std::string jpDir = root + "/jp_save";
+    MtseStoragePaths jpPaths = makeMtsePaths(root + "/mtse_jp");
+    RawSaveFolder jpRaw = makeSyntheticSave(true, 0, 2u);
+    writeSaveFolderToDisk(jpDir, jpRaw);
+    SaveSourceInfo jpSrc = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP,
+                                          "Checkpoint (JP)", "jp", jpDir);
+    MiitopiaSaveSummary jpSum;
+    assert(validateAndParseSave(jpRaw, REGION_JP, SOURCE_CHECKPOINT, jpSum));
+    EquipmentEditSession jpEdit;
+    initEquipmentEditSessionInPlace(0, jpSum, jpEdit);
+    setEquipmentEquipped(jpEdit, 0u, false, 5u);
+    bool jpBak = false;
+    std::string jpBakDir;
+    bool jpCreated = false;
+    std::string jpBakName;
+    TxResult jpTx = commitEquipmentEdit(jpPaths, jpSrc, jpRaw, jpSum, jpEdit,
+                                        jpBak, jpBakDir, jpCreated, jpBakName);
+    assert(!jpTx.ok && !jpCreated);
+    RawSaveFolder jpAfter;
+    assert(loadRawSaveFromDir(jpDir.c_str(), jpAfter));
+    assert(foldersByteEqual(jpAfter, jpRaw));
+
+    rmRf(root);
+    printf("[PASS] testM7CommitEquipmentEndToEndAndJpRefusal\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -2314,6 +2523,10 @@ int main() {
     testM6bClassSwitchingZeroExpWarningAndPopStarSharedExp();
     testM6bRelationshipLevelMathAndPairGeneration();
     testM6bCommitRelationshipBatchSymmetricAndJpRefusal();
+    testM7EquipmentCatalogIntegrityAndPopStarSplit();
+    testM7EquipmentSessionAutoOwnProtectionAndRevert();
+    testM7EquipmentApplyDualFileAdditiveCatalogAndHatPreservation();
+    testM7CommitEquipmentEndToEndAndJpRefusal();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

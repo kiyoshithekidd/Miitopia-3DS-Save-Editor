@@ -18,7 +18,7 @@ ifeq ($(filter-out test clean,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)),)
 .PHONY: test clean
 
 test:
-	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/miitopia_grub_names.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp source/ui_shell.cpp -o tests/test_runner
+	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/miitopia_grub_names.cpp source/equipment_catalog.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp source/ui_shell.cpp -o tests/test_runner
 	./tests/test_runner
 
 clean:
@@ -134,7 +134,7 @@ clean:
 	@rm -fr $(BUILD) $(GFXBUILD) $(TARGET).3dsx $(TARGET).cia $(OUTPUT).smdh $(TARGET).elf tests/test_runner tests/test_runner.exe
 
 test:
-	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/miitopia_grub_names.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp source/ui_shell.cpp -o tests/test_runner
+	$(HOST_CXX) $(HOST_CXXFLAGS) tests/test_miitopia_save.cpp source/miitopia_save.cpp source/miitopia_grub_names.cpp source/equipment_catalog.cpp source/save_backend.cpp source/sha256.cpp source/backup_manager.cpp source/ui_shell.cpp -o tests/test_runner
 	./tests/test_runner
 
 $(GFXBUILD)/%.t3x	$(BUILD)/%.h	:	%.t3s

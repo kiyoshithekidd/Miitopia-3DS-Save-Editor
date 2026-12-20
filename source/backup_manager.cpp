@@ -951,6 +951,57 @@ TxResult commitRelationshipBatchEdit(const MtseStoragePaths& paths,
                                          inOutSessionBackupDir, "REL_EDIT", 1);
 }
 
+TxResult commitEquipmentEdit(const MtseStoragePaths& paths,
+                             const SaveSourceInfo& target,
+                             const RawSaveFolder& currentRaw,
+                             const MiitopiaSaveSummary& currentSummary,
+                             const EquipmentEditSession& edit,
+                             bool& inOutSessionBackedUp,
+                             std::string& inOutSessionBackupDir,
+                             bool& outCreatedNewBackup,
+                             std::string& outBackupFolderName) {
+    TxResult res;
+    outCreatedNewBackup = false;
+    outBackupFolderName.clear();
+
+    if (!currentSummary.valid) {
+        snprintf(res.message, sizeof(res.message), "Aborted: current save is not valid.");
+        return res;
+    }
+    if (!currentSummary.regionWriteSupported) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: %s saves are read-only.",
+                 getRegionCode(currentSummary.detectedRegion));
+        return res;
+    }
+
+    RawSaveFolder newRaw;
+    std::string patchErr;
+    if (!applyEquipmentEditToRaw(currentRaw, edit, newRaw, patchErr)) {
+        snprintf(res.message, sizeof(res.message), "Aborted: %.140s", patchErr.c_str());
+        return res;
+    }
+
+    bool hadSessionBackup = inOutSessionBackedUp && !inOutSessionBackupDir.empty();
+    std::string prevDir = inOutSessionBackupDir;
+    std::unique_ptr<BackupRecord> bakRec(new BackupRecord());
+    std::string bakErr;
+    if (!ensureSessionBackup(paths, target, currentRaw, currentSummary,
+                             inOutSessionBackedUp, inOutSessionBackupDir,
+                             *bakRec, bakErr)) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: backup failed (%.120s).", bakErr.c_str());
+        return res;
+    }
+
+    outCreatedNewBackup = (!hadSessionBackup || prevDir != bakRec->fullPath);
+    outBackupFolderName = bakRec->folderName;
+
+    // singleFileIndex = -1 -> writes both modified common.sav and hero.sav atomically.
+    return executeTransactionalSaveWrite(paths, target, currentRaw, newRaw,
+                                         inOutSessionBackupDir, "EQUIP_EDIT", -1);
+}
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,

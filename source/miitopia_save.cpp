@@ -4,6 +4,7 @@
 
 #include "miitopia_save.h"
 #include "miitopia_grub_names.h"
+#include "equipment_catalog.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -380,6 +381,33 @@ static bool tryParseHeroLayout(const std::vector<u8>& heroBytes,
                     p.relationshipExp[r] = readU16LE(heroBytes, relBase + (u32)r * 2u);
                 }
             }
+
+            u32 eqBase  = HERO_OFF_WEST_EQUIPPED + (u32)s * stride;
+            u32 appBase = HERO_OFF_WEST_APPEARANCE + (u32)s * stride;
+            u32 owBase  = HERO_OFF_WEST_OWNED_WEAP + (u32)s * stride;
+            u32 ocBase  = HERO_OFF_WEST_OWNED_CLOTH + (u32)s * stride;
+            if (eqBase + (u32)MIITOPIA_EQUIP_JOB_SLOTS * 4u <= heroBytes.size()) {
+                for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+                    p.equippedWeapon[j]   = heroBytes[eqBase + (u32)j * 4u + 0u];
+                    p.equippedClothing[j] = heroBytes[eqBase + (u32)j * 4u + 2u];
+                }
+            }
+            if (appBase + (u32)MIITOPIA_EQUIP_JOB_SLOTS * 4u <= heroBytes.size()) {
+                for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+                    p.appearanceWeapon[j]   = heroBytes[appBase + (u32)j * 4u + 0u];
+                    p.appearanceClothing[j] = heroBytes[appBase + (u32)j * 4u + 2u];
+                }
+            }
+            if (owBase + (u32)MIITOPIA_EQUIP_MASK_COUNT * 4u <= heroBytes.size()) {
+                for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+                    p.ownedWeaponMasks[m] = readU32LE(heroBytes, owBase + (u32)m * 4u);
+                }
+            }
+            if (ocBase + (u32)MIITOPIA_EQUIP_MASK_COUNT * 4u <= heroBytes.size()) {
+                for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+                    p.ownedClothingMasks[m] = readU32LE(heroBytes, ocBase + (u32)m * 4u);
+                }
+            }
         } else {
             p.personalityId = 0;
             p.personalityName = "JP (RO)";
@@ -646,6 +674,11 @@ bool validateAndParseSave(const RawSaveFolder& raw,
         out.grub[i] = qty;
         if (qty > 0u) out.ownedGrubTypes++;
         if (qty > MAX_GRUB_QTY) out.anyGrubAboveGameCap = true;
+    }
+
+    for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+        out.catalogWeaponMasks[m]   = readU32LE(commonBytes, COMMON_OFF_EQUIP_WEAP + (size_t)m * 4u);
+        out.catalogClothingMasks[m] = readU32LE(commonBytes, COMMON_OFF_EQUIP_CLOTH + (size_t)m * 4u);
     }
 
     if (resolvedRegion == REGION_JP) {
@@ -1641,5 +1674,332 @@ bool applyRelationshipBatchToRaw(const RawSaveFolder& srcRaw,
         writeU16LE(dst, offAB, p.stagedExp);
         writeU16LE(dst, offBA, p.stagedExp);
     }
+    return true;
+}
+
+// --- Milestone 7: Single-Mii Equipment Editor (hero.sav + common.sav, US/EU) ---
+
+static int popcountU32(u32 v) {
+    int c = 0;
+    while (v != 0u) {
+        v &= (v - 1u);
+        c++;
+    }
+    return c;
+}
+
+static bool getEquipBitPosition(u8 jobId, bool isClothing, u8 itemId, int& outMaskIdx, u8& outBitIdx) {
+    int expIdx = jobIdToExpIndex(jobId);
+    if (expIdx < 0 || expIdx >= MIITOPIA_EQUIP_MASK_COUNT) return false;
+    const EquipmentItemInfo* info = isClothing
+        ? findClothingById(jobId, itemId)
+        : findWeaponById(jobId, itemId);
+    if (!info || info->bitIndex >= 32u) return false;
+    outMaskIdx = expIdx;
+    outBitIdx = info->bitIndex;
+    return true;
+}
+
+void initEquipmentEditSessionInPlace(int slotIndex,
+                                     const MiitopiaSaveSummary& summary,
+                                     EquipmentEditSession& out) {
+    memset(&out, 0, sizeof(out));
+    out.slotIndex = slotIndex;
+    if (slotIndex < 0 || slotIndex >= MIITOPIA_PARTY_SLOTS) return;
+
+    const PartyMiiSummary& p = summary.party[slotIndex];
+    snprintf(out.miiNameUtf8, sizeof(out.miiNameUtf8), "%s", p.nameUtf8);
+    out.activeJobId = p.jobId;
+
+    for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+        out.origEquippedWeapon[j]     = p.equippedWeapon[j];
+        out.origEquippedClothing[j]   = p.equippedClothing[j];
+        out.origAppearanceWeapon[j]   = p.appearanceWeapon[j];
+        out.origAppearanceClothing[j] = p.appearanceClothing[j];
+
+        out.stagedEquippedWeapon[j]     = p.equippedWeapon[j];
+        out.stagedEquippedClothing[j]   = p.equippedClothing[j];
+        out.stagedAppearanceWeapon[j]   = p.appearanceWeapon[j];
+        out.stagedAppearanceClothing[j] = p.appearanceClothing[j];
+    }
+
+    for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+        out.origOwnedWeaponMasks[m]     = p.ownedWeaponMasks[m];
+        out.origOwnedClothingMasks[m]   = p.ownedClothingMasks[m];
+        out.stagedOwnedWeaponMasks[m]   = p.ownedWeaponMasks[m];
+        out.stagedOwnedClothingMasks[m] = p.ownedClothingMasks[m];
+    }
+}
+
+bool isEquipmentItemOwned(const EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId) {
+    int maskIdx = -1;
+    u8 bitIdx = 0;
+    if (!getEquipBitPosition(jobId, isClothing, itemId, maskIdx, bitIdx)) return false;
+    u32 mask = isClothing
+        ? edit.stagedOwnedClothingMasks[maskIdx]
+        : edit.stagedOwnedWeaponMasks[maskIdx];
+    return (mask & (1u << bitIdx)) != 0u;
+}
+
+bool isEquipmentItemProtected(const EquipmentEditSession& edit,
+                              u8 jobId,
+                              bool isClothing,
+                              u8 itemId) {
+    if (jobId >= (u8)MIITOPIA_EQUIP_JOB_SLOTS) return false;
+    if (isClothing) {
+        return edit.stagedEquippedClothing[jobId] == itemId ||
+               edit.stagedAppearanceClothing[jobId] == itemId;
+    }
+    // Pop Star (M)=4 and Pop Star (F)=5 share the Idol weapon mask (expIndex 4).
+    if (jobId == 4u || jobId == 5u) {
+        return edit.stagedEquippedWeapon[4] == itemId ||
+               edit.stagedAppearanceWeapon[4] == itemId ||
+               edit.stagedEquippedWeapon[5] == itemId ||
+               edit.stagedAppearanceWeapon[5] == itemId;
+    }
+    return edit.stagedEquippedWeapon[jobId] == itemId ||
+           edit.stagedAppearanceWeapon[jobId] == itemId;
+}
+
+bool toggleEquipmentOwned(EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId) {
+    int maskIdx = -1;
+    u8 bitIdx = 0;
+    if (!getEquipBitPosition(jobId, isClothing, itemId, maskIdx, bitIdx)) return false;
+
+    u32 bit = (1u << bitIdx);
+    u32& mask = isClothing
+        ? edit.stagedOwnedClothingMasks[maskIdx]
+        : edit.stagedOwnedWeaponMasks[maskIdx];
+
+    if ((mask & bit) != 0u) {
+        // Never allow un-owning an item currently equipped or set as appearance.
+        if (isEquipmentItemProtected(edit, jobId, isClothing, itemId)) {
+            return false;
+        }
+        mask &= ~bit;
+    } else {
+        mask |= bit;
+    }
+    return true;
+}
+
+void setEquipmentEquipped(EquipmentEditSession& edit,
+                          u8 jobId,
+                          bool isClothing,
+                          u8 itemId) {
+    int maskIdx = -1;
+    u8 bitIdx = 0;
+    if (!getEquipBitPosition(jobId, isClothing, itemId, maskIdx, bitIdx)) return;
+
+    if (isClothing) {
+        edit.stagedEquippedClothing[jobId] = itemId;
+        edit.stagedOwnedClothingMasks[maskIdx] |= (1u << bitIdx);
+    } else {
+        edit.stagedEquippedWeapon[jobId] = itemId;
+        edit.stagedOwnedWeaponMasks[maskIdx] |= (1u << bitIdx);
+    }
+}
+
+void setEquipmentAppearance(EquipmentEditSession& edit,
+                            u8 jobId,
+                            bool isClothing,
+                            u8 itemId) {
+    int maskIdx = -1;
+    u8 bitIdx = 0;
+    if (!getEquipBitPosition(jobId, isClothing, itemId, maskIdx, bitIdx)) return;
+
+    if (isClothing) {
+        edit.stagedAppearanceClothing[jobId] = itemId;
+        edit.stagedOwnedClothingMasks[maskIdx] |= (1u << bitIdx);
+    } else {
+        edit.stagedAppearanceWeapon[jobId] = itemId;
+        edit.stagedOwnedWeaponMasks[maskIdx] |= (1u << bitIdx);
+    }
+}
+
+void revertEquipmentJob(EquipmentEditSession& edit, u8 jobId) {
+    int expIdx = jobIdToExpIndex(jobId);
+    if (expIdx < 0 || expIdx >= MIITOPIA_EQUIP_MASK_COUNT) return;
+    if (jobId >= (u8)MIITOPIA_EQUIP_JOB_SLOTS) return;
+
+    edit.stagedEquippedWeapon[jobId]     = edit.origEquippedWeapon[jobId];
+    edit.stagedEquippedClothing[jobId]   = edit.origEquippedClothing[jobId];
+    edit.stagedAppearanceWeapon[jobId]   = edit.origAppearanceWeapon[jobId];
+    edit.stagedAppearanceClothing[jobId] = edit.origAppearanceClothing[jobId];
+
+    // Revert clothing mask bits belonging to this jobId.
+    if (jobId == 4u) {
+        edit.stagedOwnedClothingMasks[expIdx] =
+            (edit.stagedOwnedClothingMasks[expIdx] & 0xFFFF0000u) |
+            (edit.origOwnedClothingMasks[expIdx] & 0x0000FFFFu);
+    } else if (jobId == 5u) {
+        edit.stagedOwnedClothingMasks[expIdx] =
+            (edit.stagedOwnedClothingMasks[expIdx] & 0x0000FFFFu) |
+            (edit.origOwnedClothingMasks[expIdx] & 0xFFFF0000u);
+    } else {
+        edit.stagedOwnedClothingMasks[expIdx] = edit.origOwnedClothingMasks[expIdx];
+    }
+
+    // Revert weapon mask; if Pop Star M/F, keep bits needed by sibling Pop Star slot.
+    u32 newWeapMask = edit.origOwnedWeaponMasks[expIdx];
+    if (jobId == 4u || jobId == 5u) {
+        u8 sibling = (jobId == 4u) ? 5u : 4u;
+        int mIdx = -1;
+        u8 bIdx = 0;
+        if (getEquipBitPosition(sibling, false, edit.stagedEquippedWeapon[sibling], mIdx, bIdx)) {
+            newWeapMask |= (1u << bIdx);
+        }
+        if (getEquipBitPosition(sibling, false, edit.stagedAppearanceWeapon[sibling], mIdx, bIdx)) {
+            newWeapMask |= (1u << bIdx);
+        }
+    }
+    edit.stagedOwnedWeaponMasks[expIdx] = newWeapMask;
+}
+
+void revertAllEquipmentEdits(EquipmentEditSession& edit) {
+    for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+        edit.stagedEquippedWeapon[j]     = edit.origEquippedWeapon[j];
+        edit.stagedEquippedClothing[j]   = edit.origEquippedClothing[j];
+        edit.stagedAppearanceWeapon[j]   = edit.origAppearanceWeapon[j];
+        edit.stagedAppearanceClothing[j] = edit.origAppearanceClothing[j];
+    }
+    for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+        edit.stagedOwnedWeaponMasks[m]   = edit.origOwnedWeaponMasks[m];
+        edit.stagedOwnedClothingMasks[m] = edit.origOwnedClothingMasks[m];
+    }
+}
+
+int countOwnedEquipmentForJob(const EquipmentEditSession& edit,
+                              u8 jobId,
+                              bool isClothing) {
+    int count = isClothing ? getClothingCountForJob(jobId) : getWeaponCountForJob(jobId);
+    int owned = 0;
+    for (int i = 0; i < count; i++) {
+        const EquipmentItemInfo* info = isClothing
+            ? getClothingInfo(jobId, i)
+            : getWeaponInfo(jobId, i);
+        if (info && isEquipmentItemOwned(edit, jobId, isClothing, info->id)) {
+            owned++;
+        }
+    }
+    return owned;
+}
+
+int countEquipmentChangesForJob(const EquipmentEditSession& edit, u8 jobId) {
+    int expIdx = jobIdToExpIndex(jobId);
+    if (expIdx < 0 || expIdx >= MIITOPIA_EQUIP_MASK_COUNT) return 0;
+    if (jobId >= (u8)MIITOPIA_EQUIP_JOB_SLOTS) return 0;
+
+    int changes = 0;
+    if (edit.stagedEquippedWeapon[jobId]     != edit.origEquippedWeapon[jobId])     changes++;
+    if (edit.stagedEquippedClothing[jobId]   != edit.origEquippedClothing[jobId])   changes++;
+    if (edit.stagedAppearanceWeapon[jobId]   != edit.origAppearanceWeapon[jobId])   changes++;
+    if (edit.stagedAppearanceClothing[jobId] != edit.origAppearanceClothing[jobId]) changes++;
+
+    u32 wDiff = edit.origOwnedWeaponMasks[expIdx] ^ edit.stagedOwnedWeaponMasks[expIdx];
+    u32 cDiff = edit.origOwnedClothingMasks[expIdx] ^ edit.stagedOwnedClothingMasks[expIdx];
+    if (jobId == 4u) cDiff &= 0x0000FFFFu;
+    else if (jobId == 5u) cDiff &= 0xFFFF0000u;
+
+    changes += popcountU32(wDiff) + popcountU32(cDiff);
+    return changes;
+}
+
+int countEquipmentChanges(const EquipmentEditSession& edit) {
+    int changes = 0;
+    for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+        if (edit.stagedEquippedWeapon[j]     != edit.origEquippedWeapon[j])     changes++;
+        if (edit.stagedEquippedClothing[j]   != edit.origEquippedClothing[j])   changes++;
+        if (edit.stagedAppearanceWeapon[j]   != edit.origAppearanceWeapon[j])   changes++;
+        if (edit.stagedAppearanceClothing[j] != edit.origAppearanceClothing[j]) changes++;
+    }
+    for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+        changes += popcountU32(edit.origOwnedWeaponMasks[m] ^ edit.stagedOwnedWeaponMasks[m]);
+        changes += popcountU32(edit.origOwnedClothingMasks[m] ^ edit.stagedOwnedClothingMasks[m]);
+    }
+    return changes;
+}
+
+bool canConfirmEquipmentEdit(const EquipmentEditSession& edit) {
+    if (edit.slotIndex < 0 || edit.slotIndex >= MIITOPIA_PARTY_SLOTS) return false;
+    return countEquipmentChanges(edit) > 0;
+}
+
+bool applyEquipmentEditToRaw(const RawSaveFolder& srcRaw,
+                             const EquipmentEditSession& edit,
+                             RawSaveFolder& outNewRaw,
+                             std::string& outError) {
+    outError.clear();
+    if (!canConfirmEquipmentEdit(edit)) {
+        outError = "No equipment changes to apply.";
+        return false;
+    }
+
+    const RawSaveFile& common = srcRaw.files[0];
+    const RawSaveFile& hero   = srcRaw.files[1];
+    if (!common.present || common.bytes.size() < COMMON_MIN_SIZE) {
+        outError = "common.sav is missing or too small for equipment edit.";
+        return false;
+    }
+    if (!hero.present || hero.bytes.size() < HERO_MIN_SIZE_WEST) {
+        outError = "hero.sav is missing or too small for equipment edit.";
+        return false;
+    }
+
+    outNewRaw = srcRaw;
+    std::vector<u8>& dstCommon = outNewRaw.files[0].bytes;
+    std::vector<u8>& dstHero   = outNewRaw.files[1].bytes;
+
+    const u32 slotOff = (u32)edit.slotIndex * HERO_STRIDE_WEST;
+    const u32 eqBase  = HERO_OFF_WEST_EQUIPPED + slotOff;
+    const u32 appBase = HERO_OFF_WEST_APPEARANCE + slotOff;
+    const u32 owBase  = HERO_OFF_WEST_OWNED_WEAP + slotOff;
+    const u32 ocBase  = HERO_OFF_WEST_OWNED_CLOTH + slotOff;
+
+    // Write modified equipped/appearance weapon (+0) and clothing (+2) bytes only.
+    // Preserve (+1) hat/color and (+3) reserved bytes untouched.
+    for (int j = 0; j < MIITOPIA_EQUIP_JOB_SLOTS; j++) {
+        if (edit.stagedEquippedWeapon[j] != edit.origEquippedWeapon[j]) {
+            dstHero[eqBase + (u32)j * 4u + 0u] = edit.stagedEquippedWeapon[j];
+        }
+        if (edit.stagedEquippedClothing[j] != edit.origEquippedClothing[j]) {
+            dstHero[eqBase + (u32)j * 4u + 2u] = edit.stagedEquippedClothing[j];
+        }
+        if (edit.stagedAppearanceWeapon[j] != edit.origAppearanceWeapon[j]) {
+            dstHero[appBase + (u32)j * 4u + 0u] = edit.stagedAppearanceWeapon[j];
+        }
+        if (edit.stagedAppearanceClothing[j] != edit.origAppearanceClothing[j]) {
+            dstHero[appBase + (u32)j * 4u + 2u] = edit.stagedAppearanceClothing[j];
+        }
+    }
+
+    // Write per-Mii owned masks to hero.sav and additively OR newly owned bits into common.sav.
+    for (int m = 0; m < MIITOPIA_EQUIP_MASK_COUNT; m++) {
+        if (edit.stagedOwnedWeaponMasks[m] != edit.origOwnedWeaponMasks[m]) {
+            writeU32LE(dstHero, owBase + (u32)m * 4u, edit.stagedOwnedWeaponMasks[m]);
+            u32 newlyOwned = edit.stagedOwnedWeaponMasks[m] & ~edit.origOwnedWeaponMasks[m];
+            if (newlyOwned != 0u) {
+                u32 catOff = COMMON_OFF_EQUIP_WEAP + (u32)m * 4u;
+                u32 catCur = readU32LE(dstCommon, catOff);
+                writeU32LE(dstCommon, catOff, catCur | newlyOwned);
+            }
+        }
+        if (edit.stagedOwnedClothingMasks[m] != edit.origOwnedClothingMasks[m]) {
+            writeU32LE(dstHero, ocBase + (u32)m * 4u, edit.stagedOwnedClothingMasks[m]);
+            u32 newlyOwned = edit.stagedOwnedClothingMasks[m] & ~edit.origOwnedClothingMasks[m];
+            if (newlyOwned != 0u) {
+                u32 catOff = COMMON_OFF_EQUIP_CLOTH + (u32)m * 4u;
+                u32 catCur = readU32LE(dstCommon, catOff);
+                writeU32LE(dstCommon, catOff, catCur | newlyOwned);
+            }
+        }
+    }
+
     return true;
 }
