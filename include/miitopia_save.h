@@ -19,6 +19,21 @@ static const u16 MAX_GAME_TICKETS = 999u;
 static const u16 MAX_HP_BANANAS   = 999u;
 static const u16 MAX_MP_CANDIES   = 999u;
 
+static const int MIITOPIA_GRUB_COUNT         = 196;     // 0x002C..0x00EF (196 x u8)
+static const u8  MAX_GRUB_QTY                = 99u;
+static const u32 COMMON_OFF_GRUB_START       = 0x002Cu;
+static const u32 COMMON_OFF_GRUB_CATALOG     = 0x0218u; // 0x0218..0x0231 (26 bytes, read-only)
+static const int MIITOPIA_GRUB_CATALOG_BYTES = 26;
+
+static const int MIITOPIA_SPRINKLE_COUNT     = 5;       // 0x00F4..0x00FD (5 x u16)
+static const u32 COMMON_OFF_SPRINKLES_START  = 0x00F4u;
+static const u32 COMMON_OFF_SPRINKLE_UNLOCK  = 0x0100u; // u8, read-only in M5
+static const u16 MAX_SPRINKLE_HP             = 999u;
+static const u16 MAX_SPRINKLE_MP             = 500u;
+static const u16 MAX_SPRINKLE_LIFE           = 1u;
+static const u16 MAX_SPRINKLE_SHIELD         = 5u;
+static const u16 MAX_SPRINKLE_HYPER          = 5u;
+
 static const int MIITOPIA_PARTY_SLOTS = 10;
 static const u32 HERO_STRIDE_WEST = 0x398u;
 static const u32 HERO_STRIDE_JP   = 0x378u;
@@ -106,6 +121,14 @@ struct MiitopiaSaveSummary {
     bool bananasAboveGameCap;
     bool candiesAboveGameCap;
 
+    u16 sprinkles[MIITOPIA_SPRINKLE_COUNT];
+    bool sprinkleAboveGameCap[MIITOPIA_SPRINKLE_COUNT];
+    u8 sprinkleUnlockByte;
+
+    u8 grub[MIITOPIA_GRUB_COUNT];
+    int ownedGrubTypes;
+    bool anyGrubAboveGameCap;
+
     u32 declaredPartyCount;
     u32 declaredVillaCount;
 
@@ -177,3 +200,65 @@ bool applyResourceEditToRaw(const RawSaveFolder& srcRaw,
                             u32 newValue,
                             RawSaveFolder& outNewRaw,
                             std::string& outError);
+
+// --- Milestone 5: Batch Staged Sprinkles & Grub Editors (common.sav only) ---
+
+struct SprinkleMeta {
+    int index;
+    const char* name;
+    u32 offset;
+    u16 maxValue;
+    u16 stepSmall;
+    u16 stepMedium;
+    u16 stepLarge;
+};
+
+struct SprinkleEditSession {
+    u16 originalValues[MIITOPIA_SPRINKLE_COUNT];
+    u16 stagedValues[MIITOPIA_SPRINKLE_COUNT];
+    bool originalAboveCap[MIITOPIA_SPRINKLE_COUNT];
+    bool modified[MIITOPIA_SPRINKLE_COUNT];
+    u8 unlockByteReadOnly;
+};
+
+const SprinkleMeta& getSprinkleMeta(int index);
+SprinkleEditSession initSprinkleEditSession(const MiitopiaSaveSummary& summary);
+void stepSprinkleEdit(SprinkleEditSession& edit, int index, int delta);
+void setSprinkleEditMax(SprinkleEditSession& edit, int index);
+void revertSprinkleEdit(SprinkleEditSession& edit, int index);
+void revertAllSprinkleEdits(SprinkleEditSession& edit);
+int countModifiedSprinkles(const SprinkleEditSession& edit);
+bool canConfirmSprinkleEdit(const SprinkleEditSession& edit);
+bool applySprinkleBatchToRaw(const RawSaveFolder& srcRaw,
+                             const SprinkleEditSession& edit,
+                             RawSaveFolder& outNewRaw,
+                             std::string& outError);
+
+enum GrubFilterMode {
+    GRUB_FILTER_ALL = 0,
+    GRUB_FILTER_OWNED,
+    GRUB_FILTER_MODIFIED
+};
+
+struct GrubEditSession {
+    u8 originalValues[MIITOPIA_GRUB_COUNT];
+    u8 stagedValues[MIITOPIA_GRUB_COUNT];
+    bool originalAboveCap[MIITOPIA_GRUB_COUNT];
+    bool modified[MIITOPIA_GRUB_COUNT];
+};
+
+const char* getGrubFilterLabel(GrubFilterMode mode);
+GrubEditSession initGrubEditSession(const MiitopiaSaveSummary& summary);
+void stepGrubEdit(GrubEditSession& edit, int slotIndex, int delta);
+void setGrubEditMax(GrubEditSession& edit, int slotIndex);
+void revertGrubEdit(GrubEditSession& edit, int slotIndex);
+void revertAllGrubEdits(GrubEditSession& edit);
+int countModifiedGrub(const GrubEditSession& edit);
+bool canConfirmGrubEdit(const GrubEditSession& edit);
+void buildFilteredGrubIndices(const GrubEditSession& edit,
+                              GrubFilterMode mode,
+                              std::vector<int>& outIndices);
+bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
+                         const GrubEditSession& edit,
+                         RawSaveFolder& outNewRaw,
+                         std::string& outError);

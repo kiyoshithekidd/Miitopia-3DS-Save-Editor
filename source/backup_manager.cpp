@@ -746,6 +746,108 @@ TxResult commitSingleResourceEdit(const MtseStoragePaths& paths,
                                          inOutSessionBackupDir, "EDIT", 0);
 }
 
+static TxResult commitPreparedCommonSavEdit(const MtseStoragePaths& paths,
+                                            const SaveSourceInfo& target,
+                                            const RawSaveFolder& currentRaw,
+                                            const MiitopiaSaveSummary& currentSummary,
+                                            const RawSaveFolder& newRaw,
+                                            const char* operationName,
+                                            bool& inOutSessionBackedUp,
+                                            std::string& inOutSessionBackupDir,
+                                            bool& outCreatedNewBackup,
+                                            std::string& outBackupFolderName) {
+    TxResult res;
+    bool hadSessionBackup = inOutSessionBackedUp && !inOutSessionBackupDir.empty();
+    std::string prevDir = inOutSessionBackupDir;
+    BackupRecord bakRec;
+    std::string bakErr;
+    if (!ensureSessionBackup(paths, target, currentRaw, currentSummary,
+                             inOutSessionBackedUp, inOutSessionBackupDir,
+                             bakRec, bakErr)) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: backup failed (%.120s).", bakErr.c_str());
+        return res;
+    }
+
+    outCreatedNewBackup = (!hadSessionBackup || prevDir != bakRec.fullPath);
+    outBackupFolderName = bakRec.folderName;
+
+    return executeTransactionalSaveWrite(paths, target, currentRaw, newRaw,
+                                         inOutSessionBackupDir, operationName, 0);
+}
+
+TxResult commitSprinkleBatchEdit(const MtseStoragePaths& paths,
+                                 const SaveSourceInfo& target,
+                                 const RawSaveFolder& currentRaw,
+                                 const MiitopiaSaveSummary& currentSummary,
+                                 const SprinkleEditSession& edit,
+                                 bool& inOutSessionBackedUp,
+                                 std::string& inOutSessionBackupDir,
+                                 bool& outCreatedNewBackup,
+                                 std::string& outBackupFolderName) {
+    TxResult res;
+    outCreatedNewBackup = false;
+    outBackupFolderName.clear();
+
+    if (!currentSummary.valid) {
+        snprintf(res.message, sizeof(res.message), "Aborted: current save is not valid.");
+        return res;
+    }
+    if (!currentSummary.regionWriteSupported) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: %s saves are read-only in v1.",
+                 getRegionCode(currentSummary.detectedRegion));
+        return res;
+    }
+
+    RawSaveFolder newRaw;
+    std::string patchErr;
+    if (!applySprinkleBatchToRaw(currentRaw, edit, newRaw, patchErr)) {
+        snprintf(res.message, sizeof(res.message), "Aborted: %.140s", patchErr.c_str());
+        return res;
+    }
+
+    return commitPreparedCommonSavEdit(paths, target, currentRaw, currentSummary, newRaw,
+                                       "SPRINKLE", inOutSessionBackedUp, inOutSessionBackupDir,
+                                       outCreatedNewBackup, outBackupFolderName);
+}
+
+TxResult commitGrubBatchEdit(const MtseStoragePaths& paths,
+                             const SaveSourceInfo& target,
+                             const RawSaveFolder& currentRaw,
+                             const MiitopiaSaveSummary& currentSummary,
+                             const GrubEditSession& edit,
+                             bool& inOutSessionBackedUp,
+                             std::string& inOutSessionBackupDir,
+                             bool& outCreatedNewBackup,
+                             std::string& outBackupFolderName) {
+    TxResult res;
+    outCreatedNewBackup = false;
+    outBackupFolderName.clear();
+
+    if (!currentSummary.valid) {
+        snprintf(res.message, sizeof(res.message), "Aborted: current save is not valid.");
+        return res;
+    }
+    if (!currentSummary.regionWriteSupported) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: %s saves are read-only in v1.",
+                 getRegionCode(currentSummary.detectedRegion));
+        return res;
+    }
+
+    RawSaveFolder newRaw;
+    std::string patchErr;
+    if (!applyGrubBatchToRaw(currentRaw, edit, newRaw, patchErr)) {
+        snprintf(res.message, sizeof(res.message), "Aborted: %.140s", patchErr.c_str());
+        return res;
+    }
+
+    return commitPreparedCommonSavEdit(paths, target, currentRaw, currentSummary, newRaw,
+                                       "GRUB", inOutSessionBackedUp, inOutSessionBackupDir,
+                                       outCreatedNewBackup, outBackupFolderName);
+}
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,

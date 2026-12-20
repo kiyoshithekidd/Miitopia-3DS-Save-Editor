@@ -3,6 +3,7 @@
 // See THIRD_PARTY_LICENSES.md for the full license notice.
 
 #include "miitopia_save.h"
+#include "miitopia_grub_names.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -473,6 +474,29 @@ bool validateAndParseSave(const RawSaveFolder& raw,
     out.bananasAboveGameCap = (out.hpBananas > MAX_HP_BANANAS);
     out.candiesAboveGameCap = (out.mpCandies > MAX_MP_CANDIES);
 
+    static const u16 kSprinkleCaps[MIITOPIA_SPRINKLE_COUNT] = {
+        MAX_SPRINKLE_HP,
+        MAX_SPRINKLE_MP,
+        MAX_SPRINKLE_LIFE,
+        MAX_SPRINKLE_SHIELD,
+        MAX_SPRINKLE_HYPER
+    };
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        u16 val = readU16LE(commonBytes, COMMON_OFF_SPRINKLES_START + (size_t)i * 2u);
+        out.sprinkles[i] = val;
+        out.sprinkleAboveGameCap[i] = (val > kSprinkleCaps[i]);
+    }
+    out.sprinkleUnlockByte = commonBytes[COMMON_OFF_SPRINKLE_UNLOCK];
+
+    out.ownedGrubTypes = 0;
+    out.anyGrubAboveGameCap = false;
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        u8 qty = commonBytes[COMMON_OFF_GRUB_START + (size_t)i];
+        out.grub[i] = qty;
+        if (qty > 0u) out.ownedGrubTypes++;
+        if (qty > MAX_GRUB_QTY) out.anyGrubAboveGameCap = true;
+    }
+
     if (resolvedRegion == REGION_JP) {
         out.regionWriteSupported = false;
         snprintf(out.readOnlyNotice, sizeof(out.readOnlyNotice),
@@ -566,6 +590,45 @@ std::string formatInspectReport(const SaveSourceInfo& src,
         snprintf(line, sizeof(line), "  MP Candies (0x002A)  : %u%s\n",
                  (unsigned)summary.mpCandies, summary.candiesAboveGameCap ? " [>999 cap]" : "");
         out += line;
+
+        out += "\n--- Sprinkles (common.sav 0x00F4..0x00FD, unlock 0x0100) ---\n";
+        for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+            const SprinkleMeta& sm = getSprinkleMeta(i);
+            snprintf(line, sizeof(line), "  %-16s (0x%04X)    : %u%s\n",
+                     sm.name,
+                     (unsigned)sm.offset,
+                     (unsigned)summary.sprinkles[i],
+                     summary.sprinkleAboveGameCap[i] ? " [>normal cap]" : "");
+            out += line;
+        }
+        snprintf(line, sizeof(line), "  Unlock Byte (0x0100)         : 0x%02X (%u) [read-only]\n",
+                 (unsigned)summary.sprinkleUnlockByte,
+                 (unsigned)summary.sprinkleUnlockByte);
+        out += line;
+
+        out += "\n--- Grub Inventory (common.sav 0x002C..0x00EF, non-zero slots) ---\n";
+        snprintf(line, sizeof(line), "  Owned Types: %d / %d%s\n",
+                 summary.ownedGrubTypes,
+                 MIITOPIA_GRUB_COUNT,
+                 summary.anyGrubAboveGameCap ? " [some >99 cap]" : "");
+        out += line;
+        for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+            if (summary.grub[i] > 0u) {
+                snprintf(line, sizeof(line), "  [%3d] 0x%04X %-24s : %u%s\n",
+                         i,
+                         (unsigned)(COMMON_OFF_GRUB_START + (u32)i),
+                         getGrubName(i),
+                         (unsigned)summary.grub[i],
+                         summary.grub[i] > MAX_GRUB_QTY ? " [>99 cap]" : "");
+                out += line;
+            }
+        }
+        if (raw.files[0].present && raw.files[0].bytes.size() >= COMMON_OFF_GRUB_CATALOG + (size_t)MIITOPIA_GRUB_CATALOG_BYTES) {
+            out += "  Catalog Bitmask (0x0218..0x0231, read-only): ";
+            appendHexSlice(out, raw.files[0].bytes.data(), raw.files[0].bytes.size(),
+                           COMMON_OFF_GRUB_CATALOG, (size_t)MIITOPIA_GRUB_CATALOG_BYTES);
+            out += "\n";
+        }
 
         out += "\n--- Party Summary (hero.sav, 10 slots, read-only) ---\n";
         snprintf(line, sizeof(line), "  Declared count: %lu | Occupied slots: %d / %d\n",
@@ -719,6 +782,249 @@ bool applyResourceEditToRaw(const RawSaveFolder& srcRaw,
     } else {
         outError = "Unsupported resource byte width.";
         return false;
+    }
+    return true;
+}
+
+// --- Milestone 5: Batch Staged Sprinkles & Grub Editors (common.sav only) ---
+
+// Order matches RewardHelp.csv (20, 10, 1, 5, 5) and battle.msbt
+// (GodPowerHealHP, GodPowerHealMP, GodPowerRevive, GodPowerExcite, GodPowerShield).
+static const SprinkleMeta SPRINKLE_TABLE[MIITOPIA_SPRINKLE_COUNT] = {
+    {0, "HP Sprinkles",     COMMON_OFF_SPRINKLES_START + 0u, MAX_SPRINKLE_HP,     1u, 10u, 100u},
+    {1, "MP Sprinkles",     COMMON_OFF_SPRINKLES_START + 2u, MAX_SPRINKLE_MP,     1u, 10u,  50u},
+    {2, "Life Sprinkles",   COMMON_OFF_SPRINKLES_START + 4u, MAX_SPRINKLE_LIFE,   1u,  1u,   1u},
+    {3, "Hyper Sprinkles",  COMMON_OFF_SPRINKLES_START + 6u, MAX_SPRINKLE_HYPER,  1u,  1u,   5u},
+    {4, "Shield Sprinkles", COMMON_OFF_SPRINKLES_START + 8u, MAX_SPRINKLE_SHIELD, 1u,  1u,   5u}
+};
+
+const SprinkleMeta& getSprinkleMeta(int index) {
+    if (index < 0 || index >= MIITOPIA_SPRINKLE_COUNT) index = 0;
+    return SPRINKLE_TABLE[index];
+}
+
+SprinkleEditSession initSprinkleEditSession(const MiitopiaSaveSummary& summary) {
+    SprinkleEditSession edit;
+    memset(&edit, 0, sizeof(edit));
+    edit.unlockByteReadOnly = summary.sprinkleUnlockByte;
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        const SprinkleMeta& meta = getSprinkleMeta(i);
+        edit.originalValues[i] = summary.sprinkles[i];
+        edit.stagedValues[i] = summary.sprinkles[i];
+        edit.originalAboveCap[i] = (summary.sprinkles[i] > meta.maxValue);
+        edit.modified[i] = false;
+    }
+    return edit;
+}
+
+void stepSprinkleEdit(SprinkleEditSession& edit, int index, int delta) {
+    if (index < 0 || index >= MIITOPIA_SPRINKLE_COUNT) return;
+    const SprinkleMeta& meta = getSprinkleMeta(index);
+    int candidate = (int)edit.stagedValues[index] + delta;
+    if (candidate < 0) candidate = 0;
+    if (candidate > (int)meta.maxValue) candidate = (int)meta.maxValue;
+    edit.stagedValues[index] = (u16)candidate;
+    edit.modified[index] = (edit.stagedValues[index] != edit.originalValues[index]);
+}
+
+void setSprinkleEditMax(SprinkleEditSession& edit, int index) {
+    if (index < 0 || index >= MIITOPIA_SPRINKLE_COUNT) return;
+    const SprinkleMeta& meta = getSprinkleMeta(index);
+    edit.stagedValues[index] = meta.maxValue;
+    edit.modified[index] = (edit.stagedValues[index] != edit.originalValues[index]);
+}
+
+void revertSprinkleEdit(SprinkleEditSession& edit, int index) {
+    if (index < 0 || index >= MIITOPIA_SPRINKLE_COUNT) return;
+    edit.stagedValues[index] = edit.originalValues[index];
+    edit.modified[index] = false;
+}
+
+void revertAllSprinkleEdits(SprinkleEditSession& edit) {
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        revertSprinkleEdit(edit, i);
+    }
+}
+
+int countModifiedSprinkles(const SprinkleEditSession& edit) {
+    int count = 0;
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+bool canConfirmSprinkleEdit(const SprinkleEditSession& edit) {
+    int modCount = 0;
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            const SprinkleMeta& meta = getSprinkleMeta(i);
+            if (edit.stagedValues[i] > meta.maxValue) return false;
+            modCount++;
+        }
+    }
+    return modCount > 0;
+}
+
+bool applySprinkleBatchToRaw(const RawSaveFolder& srcRaw,
+                             const SprinkleEditSession& edit,
+                             RawSaveFolder& outNewRaw,
+                             std::string& outError) {
+    outError.clear();
+    if (countModifiedSprinkles(edit) == 0) {
+        outError = "No sprinkle changes to apply.";
+        return false;
+    }
+
+    const RawSaveFile& common = srcRaw.files[0];
+    if (!common.present || common.bytes.size() < COMMON_MIN_SIZE) {
+        outError = "common.sav is missing or too small for sprinkle edit.";
+        return false;
+    }
+
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            const SprinkleMeta& meta = getSprinkleMeta(i);
+            if (edit.stagedValues[i] > meta.maxValue) {
+                outError = "Staged sprinkle value exceeds verified normal cap.";
+                return false;
+            }
+        }
+    }
+
+    outNewRaw = srcRaw;
+    std::vector<u8>& dst = outNewRaw.files[0].bytes;
+    for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            const SprinkleMeta& meta = getSprinkleMeta(i);
+            u16 val = edit.stagedValues[i];
+            dst[meta.offset + 0] = (u8)(val & 0xFFu);
+            dst[meta.offset + 1] = (u8)((val >> 8) & 0xFFu);
+        }
+    }
+    return true;
+}
+
+const char* getGrubFilterLabel(GrubFilterMode mode) {
+    switch (mode) {
+        case GRUB_FILTER_ALL:      return "All (196)";
+        case GRUB_FILTER_OWNED:    return "Owned (>0)";
+        case GRUB_FILTER_MODIFIED: return "Modified";
+        default:                   return "All (196)";
+    }
+}
+
+GrubEditSession initGrubEditSession(const MiitopiaSaveSummary& summary) {
+    GrubEditSession edit;
+    memset(&edit, 0, sizeof(edit));
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        edit.originalValues[i] = summary.grub[i];
+        edit.stagedValues[i] = summary.grub[i];
+        edit.originalAboveCap[i] = (summary.grub[i] > MAX_GRUB_QTY);
+        edit.modified[i] = false;
+    }
+    return edit;
+}
+
+void stepGrubEdit(GrubEditSession& edit, int slotIndex, int delta) {
+    if (slotIndex < 0 || slotIndex >= MIITOPIA_GRUB_COUNT) return;
+    int candidate = (int)edit.stagedValues[slotIndex] + delta;
+    if (candidate < 0) candidate = 0;
+    if (candidate > (int)MAX_GRUB_QTY) candidate = (int)MAX_GRUB_QTY;
+    edit.stagedValues[slotIndex] = (u8)candidate;
+    edit.modified[slotIndex] = (edit.stagedValues[slotIndex] != edit.originalValues[slotIndex]);
+}
+
+void setGrubEditMax(GrubEditSession& edit, int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= MIITOPIA_GRUB_COUNT) return;
+    edit.stagedValues[slotIndex] = MAX_GRUB_QTY;
+    edit.modified[slotIndex] = (edit.stagedValues[slotIndex] != edit.originalValues[slotIndex]);
+}
+
+void revertGrubEdit(GrubEditSession& edit, int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= MIITOPIA_GRUB_COUNT) return;
+    edit.stagedValues[slotIndex] = edit.originalValues[slotIndex];
+    edit.modified[slotIndex] = false;
+}
+
+void revertAllGrubEdits(GrubEditSession& edit) {
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        revertGrubEdit(edit, i);
+    }
+}
+
+int countModifiedGrub(const GrubEditSession& edit) {
+    int count = 0;
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+bool canConfirmGrubEdit(const GrubEditSession& edit) {
+    int modCount = 0;
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            if (edit.stagedValues[i] > MAX_GRUB_QTY) return false;
+            modCount++;
+        }
+    }
+    return modCount > 0;
+}
+
+void buildFilteredGrubIndices(const GrubEditSession& edit,
+                              GrubFilterMode mode,
+                              std::vector<int>& outIndices) {
+    outIndices.clear();
+    outIndices.reserve(MIITOPIA_GRUB_COUNT);
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        bool include = false;
+        if (mode == GRUB_FILTER_ALL) {
+            include = true;
+        } else if (mode == GRUB_FILTER_OWNED) {
+            include = (edit.stagedValues[i] > 0u || edit.originalValues[i] > 0u);
+        } else if (mode == GRUB_FILTER_MODIFIED) {
+            include = (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]);
+        }
+        if (include) outIndices.push_back(i);
+    }
+}
+
+bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
+                         const GrubEditSession& edit,
+                         RawSaveFolder& outNewRaw,
+                         std::string& outError) {
+    outError.clear();
+    if (countModifiedGrub(edit) == 0) {
+        outError = "No grub changes to apply.";
+        return false;
+    }
+
+    const RawSaveFile& common = srcRaw.files[0];
+    if (!common.present || common.bytes.size() < COMMON_MIN_SIZE) {
+        outError = "common.sav is missing or too small for grub edit.";
+        return false;
+    }
+
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            if (edit.stagedValues[i] > MAX_GRUB_QTY) {
+                outError = "Staged grub value exceeds verified 99 cap.";
+                return false;
+            }
+        }
+    }
+
+    outNewRaw = srcRaw;
+    std::vector<u8>& dst = outNewRaw.files[0].bytes;
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        if (edit.modified[i] && edit.stagedValues[i] != edit.originalValues[i]) {
+            dst[COMMON_OFF_GRUB_START + (size_t)i] = edit.stagedValues[i];
+        }
     }
     return true;
 }
