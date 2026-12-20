@@ -38,6 +38,22 @@ static const int MIITOPIA_PARTY_SLOTS = 10;
 static const u32 HERO_STRIDE_WEST = 0x398u;
 static const u32 HERO_STRIDE_JP   = 0x378u;
 
+static const size_t HERO_NAME_MAX_CHARS        = 10u;
+static const size_t HERO_WARCRY_MAX_CHARS      = 26u;
+static const int    MIITOPIA_PERSONALITY_COUNT = 7;
+static const int    MIITOPIA_FOOD_STAT_COUNT   = 6;
+static const u8     MAX_HERO_LEVEL             = 50u;
+static const u8     MAX_FOOD_BONUS             = 99u;
+static const u32    MAX_FOOD_EXP               = 8000u;
+
+static const u32 HERO_OFF_WEST_NAME        = 0x70u;
+static const u32 HERO_OFF_WEST_WARCRY      = 0x86u;
+static const u32 HERO_OFF_WEST_PERSONALITY = 0xC5u;
+static const u32 HERO_OFF_WEST_JOB         = 0xC6u;
+static const u32 HERO_OFF_WEST_EXP         = 0xD8u;
+static const u32 HERO_OFF_WEST_FOOD        = 0x114u;
+static const u32 HERO_OFF_WEST_REL         = 0x130u;
+
 static const u32 COMMON_OFF_GOLD    = 0x0024u;
 static const u32 COMMON_OFF_BANANAS = 0x0028u;
 static const u32 COMMON_OFF_CANDIES = 0x002Au;
@@ -97,10 +113,18 @@ struct PartyMiiSummary {
     bool occupied;
     bool miidataNonZero;
     char nameUtf8[40];
+    char warCryUtf8[108];
+    u8 personalityId;
+    const char* personalityName;
     u8 jobId;
     const char* jobName;
     u32 activeExp;
     u8 level;
+    u32 jobExp[14];
+    u32 foodExp[MIITOPIA_FOOD_STAT_COUNT];
+    u8 foodBonus[MIITOPIA_FOOD_STAT_COUNT];
+    bool foodAboveCap[MIITOPIA_FOOD_STAT_COUNT];
+    u16 relationshipExp[MIITOPIA_PARTY_SLOTS];
     u8 cfsdTailBytes[2];
 };
 
@@ -140,6 +164,7 @@ struct MiitopiaSaveSummary {
 };
 
 void utf16leToUtf8(char* outUtf8, size_t maxOutBytes, const u8* inBytes, size_t maxCodeUnits);
+size_t utf8ToUtf16le(u8* outBytes, size_t maxCodeUnits, const char* inUtf8);
 u16 readU16LE(const std::vector<u8>& buf, size_t offset);
 u32 readU32LE(const std::vector<u8>& buf, size_t offset);
 u32 computeCrc32(const u8* data, size_t len);
@@ -147,8 +172,13 @@ u32 computeCrc32(const u8* data, size_t len);
 const char* getRegionCode(SaveRegion reg);
 const char* getSourceTag(SaveSourceType type);
 const char* getJobName(u8 jobId);
+const char* getPersonalityName(u8 personalityId);
+const char* getFoodStatName(int statIndex);
 int jobIdToExpIndex(u8 jobId);
 u8 expToLevel(u32 exp);
+u32 levelToExp(u8 level);
+u8 foodExpToBonus(u32 foodExp);
+u32 foodBonusToExp(u8 bonus);
 
 void formatUintWithCommas(u32 val, char* out, size_t outSize);
 
@@ -262,3 +292,58 @@ bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
                          const GrubEditSession& edit,
                          RawSaveFolder& outNewRaw,
                          std::string& outError);
+
+// --- Milestone 6a: Single-Mii Core Editor (hero.sav only, US/EU) ---
+
+struct HeroMiiEditSession {
+    int slotIndex;
+    u8 jobId;
+    const char* jobName;
+    bool levelEditable;
+
+    char originalNameUtf8[40];
+    char stagedNameUtf8[40];
+    bool nameModified;
+
+    char originalWarCryUtf8[108];
+    char stagedWarCryUtf8[108];
+    bool warCryModified;
+
+    u8 originalPersonality;
+    u8 stagedPersonality;
+    bool personalityModified;
+
+    u32 originalActiveExp;
+    u8 originalLevel;
+    u8 stagedLevel;
+    u32 stagedActiveExp;
+    bool levelModified;
+
+    u32 originalFoodExp[MIITOPIA_FOOD_STAT_COUNT];
+    u8 originalFoodBonus[MIITOPIA_FOOD_STAT_COUNT];
+    u8 stagedFoodBonus[MIITOPIA_FOOD_STAT_COUNT];
+    u32 stagedFoodExp[MIITOPIA_FOOD_STAT_COUNT];
+    bool foodAboveCap[MIITOPIA_FOOD_STAT_COUNT];
+    bool foodModified[MIITOPIA_FOOD_STAT_COUNT];
+};
+
+HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary);
+bool setHeroEditName(HeroMiiEditSession& edit, const char* utf8Name);
+void setHeroEditWarCry(HeroMiiEditSession& edit, const char* utf8WarCry);
+void stepHeroEditPersonality(HeroMiiEditSession& edit, int delta);
+void stepHeroEditLevel(HeroMiiEditSession& edit, int delta);
+void setHeroEditLevelMax(HeroMiiEditSession& edit);
+void stepHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex, int delta);
+void setHeroEditFoodBonusMax(HeroMiiEditSession& edit, int statIndex);
+void revertHeroEditName(HeroMiiEditSession& edit);
+void revertHeroEditWarCry(HeroMiiEditSession& edit);
+void revertHeroEditPersonality(HeroMiiEditSession& edit);
+void revertHeroEditLevel(HeroMiiEditSession& edit);
+void revertHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex);
+void revertAllHeroEdits(HeroMiiEditSession& edit);
+int countModifiedHeroFields(const HeroMiiEditSession& edit);
+bool canConfirmHeroEdit(const HeroMiiEditSession& edit);
+bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
+                           const HeroMiiEditSession& edit,
+                           RawSaveFolder& outNewRaw,
+                           std::string& outError);
