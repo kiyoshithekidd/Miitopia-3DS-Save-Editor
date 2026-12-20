@@ -2419,7 +2419,8 @@ static void testM7EquipmentApplyDualFileAdditiveCatalogAndHatPreservation() {
 }
 
 static void testM7CommitEquipmentEndToEndAndJpRefusal() {
-    std::string root = makeTempDir("m7_equip_commit");
+    std::string root = "/tmp/mtse_test_m7_equip_" + std::to_string((long)getpid());
+    rmRf(root);
     std::string saveDir = root + "/us_save";
     MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
 
