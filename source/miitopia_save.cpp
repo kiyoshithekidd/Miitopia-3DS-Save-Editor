@@ -260,6 +260,18 @@ u32 foodBonusToExp(u8 bonus) {
     return MIITOPIA_FOOD_EXP[bonus];
 }
 
+u8 relExpToLevel(u16 relExp) {
+    u32 lvl = 1u + ((u32)relExp / (u32)REL_EXP_PER_LEVEL);
+    if (lvl > (u32)MAX_REL_LEVEL) lvl = (u32)MAX_REL_LEVEL;
+    return (u8)lvl;
+}
+
+u16 relLevelToExp(u8 level) {
+    if (level < 1u) level = 1u;
+    if (level > MAX_REL_LEVEL) level = MAX_REL_LEVEL;
+    return (u16)((u32)(level - 1u) * (u32)REL_EXP_PER_LEVEL);
+}
+
 void formatUintWithCommas(u32 val, char* out, size_t outSize) {
     if (!out || outSize == 0) return;
     char digits[32];
@@ -1187,13 +1199,38 @@ bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
     return true;
 }
 
-// --- Milestone 6a: Single-Mii Core Editor (hero.sav only, US/EU) ---
+// --- Milestone 6a/6b: Single-Mii Core & Class Editor (hero.sav only, US/EU) ---
+
+static void writeU16LE(std::vector<u8>& dst, size_t offset, u16 val) {
+    dst[offset + 0u] = (u8)(val & 0xFFu);
+    dst[offset + 1u] = (u8)((val >> 8) & 0xFFu);
+}
 
 static void writeU32LE(std::vector<u8>& dst, size_t offset, u32 val) {
     dst[offset + 0u] = (u8)(val & 0xFFu);
     dst[offset + 1u] = (u8)((val >> 8) & 0xFFu);
     dst[offset + 2u] = (u8)((val >> 16) & 0xFFu);
     dst[offset + 3u] = (u8)((val >> 24) & 0xFFu);
+}
+
+static void syncHeroActiveJobLevel(HeroMiiEditSession& edit) {
+    int expIdx = jobIdToExpIndex(edit.stagedJobId);
+    edit.jobId = edit.stagedJobId;
+    edit.jobName = getJobName(edit.stagedJobId);
+    edit.levelEditable = (expIdx >= 0);
+    if (expIdx >= 0) {
+        edit.originalActiveExp = edit.originalJobExp[expIdx];
+        edit.originalLevel = expToLevel(edit.originalActiveExp);
+        edit.stagedLevel = edit.originalLevel;
+        edit.stagedActiveExp = edit.originalActiveExp;
+    } else {
+        edit.originalActiveExp = 0;
+        edit.originalLevel = 0;
+        edit.stagedLevel = 0;
+        edit.stagedActiveExp = 0;
+    }
+    edit.levelModified = false;
+    edit.switchedToZeroExpJob = edit.jobModified && (expIdx >= 0) && (edit.originalActiveExp == 0u);
 }
 
 HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary) {
@@ -1203,9 +1240,14 @@ HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSumma
     const PartyMiiSummary& p = summary.party[slotIndex];
 
     edit.slotIndex = slotIndex;
-    edit.jobId = p.jobId;
-    edit.jobName = p.jobName ? p.jobName : getJobName(p.jobId);
-    edit.levelEditable = (jobIdToExpIndex(p.jobId) >= 0);
+    edit.originalJobId = p.jobId;
+    edit.stagedJobId = p.jobId;
+    edit.jobEditable = (p.jobId < (u8)MIITOPIA_JOB_COUNT);
+    edit.jobModified = false;
+    for (int j = 0; j < 14; j++) {
+        edit.originalJobExp[j] = p.jobExp[j];
+    }
+    syncHeroActiveJobLevel(edit);
 
     snprintf(edit.originalNameUtf8, sizeof(edit.originalNameUtf8), "%s", p.nameUtf8);
     snprintf(edit.stagedNameUtf8, sizeof(edit.stagedNameUtf8), "%s", p.nameUtf8);
@@ -1218,12 +1260,6 @@ HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSumma
     edit.originalPersonality = p.personalityId;
     edit.stagedPersonality = p.personalityId;
     edit.personalityModified = false;
-
-    edit.originalActiveExp = p.activeExp;
-    edit.originalLevel = p.level;
-    edit.stagedLevel = p.level;
-    edit.stagedActiveExp = p.activeExp;
-    edit.levelModified = false;
 
     for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
         edit.originalFoodExp[f] = p.foodExp[f];
@@ -1260,6 +1296,17 @@ void stepHeroEditPersonality(HeroMiiEditSession& edit, int delta) {
     if (next < 0) next += MIITOPIA_PERSONALITY_COUNT;
     edit.stagedPersonality = (u8)next;
     edit.personalityModified = (edit.stagedPersonality != edit.originalPersonality);
+}
+
+void stepHeroEditJob(HeroMiiEditSession& edit, int delta) {
+    if (!edit.jobEditable) return;
+    int cur = (int)edit.stagedJobId;
+    if (cur < 0 || cur >= MIITOPIA_JOB_COUNT) cur = 0;
+    int next = (cur + delta) % MIITOPIA_JOB_COUNT;
+    if (next < 0) next += MIITOPIA_JOB_COUNT;
+    edit.stagedJobId = (u8)next;
+    edit.jobModified = (edit.stagedJobId != edit.originalJobId);
+    syncHeroActiveJobLevel(edit);
 }
 
 void stepHeroEditLevel(HeroMiiEditSession& edit, int delta) {
@@ -1332,6 +1379,12 @@ void revertHeroEditPersonality(HeroMiiEditSession& edit) {
     edit.personalityModified = false;
 }
 
+void revertHeroEditJob(HeroMiiEditSession& edit) {
+    edit.stagedJobId = edit.originalJobId;
+    edit.jobModified = false;
+    syncHeroActiveJobLevel(edit);
+}
+
 void revertHeroEditLevel(HeroMiiEditSession& edit) {
     edit.stagedLevel = edit.originalLevel;
     edit.stagedActiveExp = edit.originalActiveExp;
@@ -1349,6 +1402,7 @@ void revertAllHeroEdits(HeroMiiEditSession& edit) {
     revertHeroEditName(edit);
     revertHeroEditWarCry(edit);
     revertHeroEditPersonality(edit);
+    revertHeroEditJob(edit);
     revertHeroEditLevel(edit);
     for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
         revertHeroEditFoodBonus(edit, f);
@@ -1360,6 +1414,7 @@ int countModifiedHeroFields(const HeroMiiEditSession& edit) {
     if (edit.nameModified) count++;
     if (edit.warCryModified) count++;
     if (edit.personalityModified) count++;
+    if (edit.jobModified) count++;
     if (edit.levelModified) count++;
     for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
         if (edit.foodModified[f]) count++;
@@ -1371,6 +1426,7 @@ bool canConfirmHeroEdit(const HeroMiiEditSession& edit) {
     if (countModifiedHeroFields(edit) == 0) return false;
     if (edit.nameModified && edit.stagedNameUtf8[0] == '\0') return false;
     if (edit.personalityModified && edit.stagedPersonality >= (u8)MIITOPIA_PERSONALITY_COUNT) return false;
+    if (edit.jobModified && (!edit.jobEditable || edit.stagedJobId >= (u8)MIITOPIA_JOB_COUNT)) return false;
     if (edit.levelModified && (!edit.levelEditable || edit.stagedLevel < 1u || edit.stagedLevel > MAX_HERO_LEVEL ||
                                edit.stagedActiveExp > MIITOPIA_MAX_EXP)) {
         return false;
@@ -1427,8 +1483,16 @@ bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
         dst[slotOff + HERO_OFF_WEST_PERSONALITY] = edit.stagedPersonality;
     }
 
+    if (edit.jobModified) {
+        if (edit.stagedJobId >= (u8)MIITOPIA_JOB_COUNT) {
+            outError = "Invalid job ID for class switch.";
+            return false;
+        }
+        dst[slotOff + HERO_OFF_WEST_JOB] = edit.stagedJobId;
+    }
+
     if (edit.levelModified) {
-        int expIdx = jobIdToExpIndex(edit.jobId);
+        int expIdx = jobIdToExpIndex(edit.stagedJobId);
         if (expIdx < 0) {
             outError = "Cannot edit level for Traveler job.";
             return false;
@@ -1442,5 +1506,132 @@ bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
         }
     }
 
+    return true;
+}
+
+// --- Milestone 6b: Symmetric Party Relationships Editor (hero.sav only, US/EU) ---
+
+RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& summary) {
+    RelationshipEditSession edit;
+    memset(&edit, 0, sizeof(edit));
+    for (int a = 0; a < MIITOPIA_PARTY_SLOTS; a++) {
+        if (!summary.party[a].occupied) continue;
+        for (int b = a + 1; b < MIITOPIA_PARTY_SLOTS; b++) {
+            if (!summary.party[b].occupied) continue;
+            if (edit.pairCount >= MIITOPIA_MAX_REL_PAIRS) break;
+            RelationshipPairEntry& p = edit.pairs[edit.pairCount++];
+            p.slotA = a;
+            p.slotB = b;
+            snprintf(p.nameA, sizeof(p.nameA), "%s",
+                     summary.party[a].nameUtf8[0] ? summary.party[a].nameUtf8 : "(Unnamed)");
+            snprintf(p.nameB, sizeof(p.nameB), "%s",
+                     summary.party[b].nameUtf8[0] ? summary.party[b].nameUtf8 : "(Unnamed)");
+            p.originalExpAB = summary.party[a].relationshipExp[b];
+            p.originalExpBA = summary.party[b].relationshipExp[a];
+            p.originallyAsymmetric = (p.originalExpAB != p.originalExpBA);
+            u16 avgExp = (u16)(((u32)p.originalExpAB + (u32)p.originalExpBA) / 2u);
+            p.originalLevel = relExpToLevel(avgExp);
+            p.stagedLevel = p.originalLevel;
+            p.stagedExp = relLevelToExp(p.stagedLevel);
+            p.modified = false;
+        }
+    }
+    return edit;
+}
+
+void stepRelationshipPair(RelationshipEditSession& edit, int pairIndex, int delta) {
+    if (pairIndex < 0 || pairIndex >= edit.pairCount) return;
+    RelationshipPairEntry& p = edit.pairs[pairIndex];
+    int candidate = (int)p.stagedLevel + delta;
+    if (candidate < 1) candidate = 1;
+    if (candidate > (int)MAX_REL_LEVEL) candidate = (int)MAX_REL_LEVEL;
+    p.stagedLevel = (u8)candidate;
+    p.stagedExp = relLevelToExp(p.stagedLevel);
+    if (p.stagedLevel == p.originalLevel && !p.originallyAsymmetric &&
+        p.stagedExp == p.originalExpAB && p.stagedExp == p.originalExpBA) {
+        p.modified = false;
+    } else if (p.stagedLevel == p.originalLevel) {
+        // Returning to original level reverts the pair to untouched unless explicitly modified
+        p.modified = false;
+    } else {
+        p.modified = true;
+    }
+}
+
+void setRelationshipPairMax(RelationshipEditSession& edit, int pairIndex) {
+    if (pairIndex < 0 || pairIndex >= edit.pairCount) return;
+    RelationshipPairEntry& p = edit.pairs[pairIndex];
+    p.stagedLevel = MAX_REL_LEVEL;
+    p.stagedExp = MAX_REL_EXP;
+    p.modified = (p.originalExpAB != MAX_REL_EXP || p.originalExpBA != MAX_REL_EXP);
+}
+
+void revertRelationshipPair(RelationshipEditSession& edit, int pairIndex) {
+    if (pairIndex < 0 || pairIndex >= edit.pairCount) return;
+    RelationshipPairEntry& p = edit.pairs[pairIndex];
+    p.stagedLevel = p.originalLevel;
+    p.stagedExp = relLevelToExp(p.originalLevel);
+    p.modified = false;
+}
+
+void revertAllRelationshipEdits(RelationshipEditSession& edit) {
+    for (int i = 0; i < edit.pairCount; i++) {
+        revertRelationshipPair(edit, i);
+    }
+}
+
+int countModifiedRelationships(const RelationshipEditSession& edit) {
+    int count = 0;
+    for (int i = 0; i < edit.pairCount; i++) {
+        if (edit.pairs[i].modified) count++;
+    }
+    return count;
+}
+
+bool canConfirmRelationshipEdit(const RelationshipEditSession& edit) {
+    int modCount = 0;
+    for (int i = 0; i < edit.pairCount; i++) {
+        const RelationshipPairEntry& p = edit.pairs[i];
+        if (p.modified) {
+            if (p.stagedLevel < 1u || p.stagedLevel > MAX_REL_LEVEL || p.stagedExp > MAX_REL_EXP) {
+                return false;
+            }
+            if (p.slotA < 0 || p.slotA >= MIITOPIA_PARTY_SLOTS ||
+                p.slotB < 0 || p.slotB >= MIITOPIA_PARTY_SLOTS ||
+                p.slotA == p.slotB) {
+                return false;
+            }
+            modCount++;
+        }
+    }
+    return modCount > 0;
+}
+
+bool applyRelationshipBatchToRaw(const RawSaveFolder& srcRaw,
+                                 const RelationshipEditSession& edit,
+                                 RawSaveFolder& outNewRaw,
+                                 std::string& outError) {
+    outError.clear();
+    if (!canConfirmRelationshipEdit(edit)) {
+        outError = "No valid relationship changes to apply.";
+        return false;
+    }
+
+    const RawSaveFile& hero = srcRaw.files[1];
+    if (!hero.present || hero.bytes.size() < HERO_MIN_SIZE_WEST) {
+        outError = "hero.sav is missing or too small for relationship edit.";
+        return false;
+    }
+
+    outNewRaw = srcRaw;
+    std::vector<u8>& dst = outNewRaw.files[1].bytes;
+    for (int i = 0; i < edit.pairCount; i++) {
+        const RelationshipPairEntry& p = edit.pairs[i];
+        if (!p.modified) continue;
+        u32 offAB = (u32)p.slotA * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + (u32)p.slotB * 2u;
+        u32 offBA = (u32)p.slotB * HERO_STRIDE_WEST + HERO_OFF_WEST_REL + (u32)p.slotA * 2u;
+        writeU16LE(dst, offAB, p.stagedExp);
+        writeU16LE(dst, offBA, p.stagedExp);
+    }
     return true;
 }

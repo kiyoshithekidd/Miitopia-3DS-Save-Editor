@@ -9,7 +9,7 @@
 #include <vector>
 
 static const int SUMMARY_ROW_COUNT = 14;
-static const int HERO_EDIT_ROW_COUNT = 10;
+static const int HERO_EDIT_ROW_COUNT = 11;
 static const u32 STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN | KEY_L | KEY_R;
 static const u32 BATCH_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R;
 static const u32 GRUB_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT;
@@ -22,6 +22,8 @@ enum MenuState {
     STATE_PARTY_LIST,
     STATE_EDIT_HERO_MII,
     STATE_CONFIRM_HERO_MII,
+    STATE_EDIT_RELATIONSHIPS,
+    STATE_CONFIRM_RELATIONSHIPS,
     STATE_FILE_DETAILS,
     STATE_BACKUP_BROWSER,
     STATE_CONFIRM_RESTORE,
@@ -112,7 +114,7 @@ static int buildTouchButtons(MenuState state,
         return 5;
     }
 
-    if (state == STATE_EDIT_HERO_MII) {
+    if (state == STATE_EDIT_HERO_MII || state == STATE_EDIT_RELATIONSHIPS) {
         outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DLEFT,  "-1",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
         outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DRIGHT, "+1",
@@ -127,7 +129,8 @@ static int buildTouchButtons(MenuState state,
     }
 
     if (state == STATE_CONFIRM_EDIT || state == STATE_CONFIRM_SPRINKLES ||
-        state == STATE_CONFIRM_GRUB || state == STATE_CONFIRM_HERO_MII) {
+        state == STATE_CONFIRM_GRUB || state == STATE_CONFIRM_HERO_MII ||
+        state == STATE_CONFIRM_RELATIONSHIPS) {
         outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Save",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
         outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
@@ -207,15 +210,17 @@ static int buildTouchButtons(MenuState state,
     }
 
     if (state == STATE_PARTY_LIST) {
-        outBtns[0] = {12.0f,  186.0f, 64.0f, 36.0f, KEY_DUP,   "Up",
+        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DUP,   "Up",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
-        outBtns[1] = {89.0f,  186.0f, 64.0f, 36.0f, KEY_DDOWN, "Down",
+        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DDOWN, "Down",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
-        outBtns[2] = {167.0f, 186.0f, 64.0f, 36.0f, KEY_A,     "Edit",
+        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_A,     "Edit",
                       Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
-        outBtns[3] = {244.0f, 186.0f, 64.0f, 36.0f, KEY_B,     "Back",
+        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_X,     "Rels",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,     "Back",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
-        return 4;
+        return 5;
     }
 
     if (state == STATE_FILE_DETAILS) {
@@ -296,6 +301,7 @@ int main(int argc, char** argv) {
     SprinkleEditSession sprinkleSession = initSprinkleEditSession(summary);
     GrubEditSession grubSession = initGrubEditSession(summary);
     HeroMiiEditSession heroSession = initHeroMiiEditSession(0, summary);
+    RelationshipEditSession relSession = initRelationshipEditSession(summary);
     GrubFilterMode grubFilter = GRUB_FILTER_ALL;
     std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
@@ -980,6 +986,25 @@ int main(int argc, char** argv) {
                     statusToast[0] = '\0';
                     state = STATE_EDIT_HERO_MII;
                 }
+            } else if (kDown & KEY_X) {
+                if (!summary.regionWriteSupported) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "JP saves are read-only in this release.");
+                } else {
+                    relSession = initRelationshipEditSession(summary);
+                    if (relSession.pairCount == 0) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Need at least 2 party Miis for relationships.");
+                    } else {
+                        partyReturnCursor = cursorIndex;
+                        cursorIndex = 0;
+                        scrollOffset = 0;
+                        repeatKeyMask = 0;
+                        repeatHoldFrames = 0;
+                        statusToast[0] = '\0';
+                        state = STATE_EDIT_RELATIONSHIPS;
+                    }
+                }
             }
         } else if (state == STATE_EDIT_HERO_MII) {
             adjustListNav(kDown, HERO_EDIT_ROW_COUNT, cursorIndex, scrollOffset);
@@ -1013,27 +1038,34 @@ int main(int argc, char** argv) {
                 if (cursorIndex == 2) {
                     stepHeroEditPersonality(heroSession, (delta > 0) ? 1 : -1);
                 } else if (cursorIndex == 3) {
+                    if (heroSession.jobEditable) {
+                        stepHeroEditJob(heroSession, (delta > 0) ? 1 : -1);
+                    } else {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Traveler class is read-only.");
+                    }
+                } else if (cursorIndex == 4) {
                     if (heroSession.levelEditable) {
                         stepHeroEditLevel(heroSession, delta);
                     } else {
                         snprintf(statusToast, sizeof(statusToast),
                                  "Traveler has no job EXP slot.");
                     }
-                } else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
-                    stepHeroEditFoodBonus(heroSession, cursorIndex - 4, delta);
+                } else if (cursorIndex >= 5 && cursorIndex < 5 + MIITOPIA_FOOD_STAT_COUNT) {
+                    stepHeroEditFoodBonus(heroSession, cursorIndex - 5, delta);
                 }
             }
 
             if (kDown & KEY_X) {
-                if (cursorIndex == 3) {
+                if (cursorIndex == 4) {
                     if (heroSession.levelEditable) {
                         setHeroEditLevelMax(heroSession);
                         snprintf(statusToast, sizeof(statusToast), "Staged max Lv.50.");
                     } else {
                         snprintf(statusToast, sizeof(statusToast), "Traveler level is read-only.");
                     }
-                } else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
-                    int f = cursorIndex - 4;
+                } else if (cursorIndex >= 5 && cursorIndex < 5 + MIITOPIA_FOOD_STAT_COUNT) {
+                    int f = cursorIndex - 5;
                     setHeroEditFoodBonusMax(heroSession, f);
                     snprintf(statusToast, sizeof(statusToast), "Staged max +99 %s.", getFoodStatName(f));
                 }
@@ -1041,9 +1073,10 @@ int main(int argc, char** argv) {
                 if (cursorIndex == 0) revertHeroEditName(heroSession);
                 else if (cursorIndex == 1) revertHeroEditWarCry(heroSession);
                 else if (cursorIndex == 2) revertHeroEditPersonality(heroSession);
-                else if (cursorIndex == 3) revertHeroEditLevel(heroSession);
-                else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
-                    revertHeroEditFoodBonus(heroSession, cursorIndex - 4);
+                else if (cursorIndex == 3) revertHeroEditJob(heroSession);
+                else if (cursorIndex == 4) revertHeroEditLevel(heroSession);
+                else if (cursorIndex >= 5 && cursorIndex < 5 + MIITOPIA_FOOD_STAT_COUNT) {
+                    revertHeroEditFoodBonus(heroSession, cursorIndex - 5);
                 }
                 snprintf(statusToast, sizeof(statusToast), "Reverted selected field.");
             } else if (kDown & KEY_B) {
@@ -1120,6 +1153,115 @@ int main(int argc, char** argv) {
                         } else {
                             snprintf(statusToast, sizeof(statusToast),
                                      "Mii saved & verified 7/7 SHA-256!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_PARTY_LIST;
+                    cursorIndex = partyReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
+        } else if (state == STATE_EDIT_RELATIONSHIPS) {
+            int totalPairs = (relSession.pairCount > 0) ? relSession.pairCount : 1;
+            adjustListNav(kDown, totalPairs, cursorIndex, scrollOffset);
+
+            u32 stepDown = kDown & BATCH_STEP_KEY_MASK;
+            u32 stepHeld = kHeld & BATCH_STEP_KEY_MASK;
+            u32 stepAction = 0;
+
+            if (stepDown != 0) {
+                stepAction = stepDown;
+                repeatKeyMask = stepDown;
+                repeatHoldFrames = 0;
+            } else if (repeatKeyMask != 0 && (stepHeld & repeatKeyMask) == repeatKeyMask) {
+                repeatHoldFrames++;
+                if (repeatHoldFrames >= REPEAT_DELAY_FRAMES &&
+                    ((repeatHoldFrames - REPEAT_DELAY_FRAMES) % REPEAT_INTERVAL_FRAMES) == 0) {
+                    stepAction = repeatKeyMask;
+                }
+            } else {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+            }
+
+            if (stepAction != 0 && relSession.pairCount > 0) {
+                int delta = 0;
+                if (stepAction & KEY_DRIGHT) delta = 1;
+                else if (stepAction & KEY_DLEFT) delta = -1;
+                else if (stepAction & KEY_R) delta = 10;
+                else if (stepAction & KEY_L) delta = -10;
+                stepRelationshipPair(relSession, cursorIndex, delta);
+            }
+
+            if ((kDown & KEY_X) && relSession.pairCount > 0) {
+                setRelationshipPairMax(relSession, cursorIndex);
+                snprintf(statusToast, sizeof(statusToast), "Staged max Lv.99 (symmetric).");
+            } else if ((kDown & KEY_SELECT) && relSession.pairCount > 0) {
+                revertRelationshipPair(relSession, cursorIndex);
+                snprintf(statusToast, sizeof(statusToast), "Reverted selected pair.");
+            } else if (kDown & KEY_B) {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                state = STATE_PARTY_LIST;
+                cursorIndex = partyReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Relationships cancelled. Save untouched.");
+            } else if (kDown & (KEY_Y | KEY_A)) {
+                if (!canConfirmRelationshipEdit(relSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No relationship changes yet. Adjust or [B] Cancel.");
+                } else {
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_RELATIONSHIPS;
+                }
+            }
+        } else if (state == STATE_CONFIRM_RELATIONSHIPS) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_RELATIONSHIPS;
+                snprintf(statusToast, sizeof(statusToast), "Back to Relationships (not saved yet).");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Relationships...",
+                                "Backing up, writing hero.sav, verifying 7/7...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitRelationshipBatchEdit(storagePaths, activeSrc,
+                                                          currentRaw, summary,
+                                                          relSession,
+                                                          sessionBackedUp,
+                                                          sessionBackupDir,
+                                                          createdNewBackup,
+                                                          createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_PARTY_LIST;
+                        cursorIndex = partyReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Relationships saved! Bak: %.34s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Relationships saved & verified 7/7!");
                         }
                     } else {
                         state = STATE_REFUSED;
@@ -1764,7 +1906,7 @@ int main(int argc, char** argv) {
                          : "hero.sav (10 Inn Slots) - Read-Only");
             snprintf(bottomHint, sizeof(bottomHint), "%s",
                      summary.regionWriteSupported
-                         ? "[A] Edit Mii (Name/Pers/Lv/Grub)   [B] Back\n[Up/Down] Scroll Party   [START] Exit"
+                         ? "[A] Edit Mii (Name/Class/Lv/Grub)  [X] Relationships\n[Up/Down] Scroll Party   [B] Back"
                          : "[Up/Down] Scroll Party   [B] Back\n[START] Exit");
         } else if (state == STATE_EDIT_HERO_MII) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
@@ -1810,7 +1952,21 @@ int main(int argc, char** argv) {
                 pushRow("Personality", valBuf, Theme::colHeader());
             }
 
-            // Row 3: Level (Current Job)
+            // Row 3: Class / Job
+            if (!heroSession.jobEditable) {
+                pushRow("Class / Job", "Traveler (RO)", Theme::colTextMuted());
+            } else if (heroSession.jobModified) {
+                snprintf(valBuf, sizeof(valBuf), "%s -> %s",
+                         getJobName(heroSession.originalJobId),
+                         getJobName(heroSession.stagedJobId));
+                pushRow("Class / Job", valBuf,
+                        heroSession.switchedToZeroExpJob ? Theme::colCrimson() : Theme::colOkGreen());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "%s", getJobName(heroSession.stagedJobId));
+                pushRow("Class / Job", valBuf, Theme::colHeader());
+            }
+
+            // Row 4: Level (Current / Staged Job)
             char lvlLbl[48];
             snprintf(lvlLbl, sizeof(lvlLbl), "Level (%s)", heroSession.jobName);
             if (!heroSession.levelEditable) {
@@ -1825,7 +1981,7 @@ int main(int argc, char** argv) {
                 pushRow(lvlLbl, valBuf, Theme::colHeader());
             }
 
-            // Rows 4..9: Grub Stat Boosts (+0..+99)
+            // Rows 5..10: Grub Stat Boosts (+0..+99)
             for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
                 char fLbl[32];
                 snprintf(fLbl, sizeof(fLbl), "Grub %s", getFoodStatName(f));
@@ -1856,6 +2012,9 @@ int main(int argc, char** argv) {
             if (cursorIndex == 2) {
                 snprintf(statusBanner, sizeof(statusBanner),
                          "Food likes are fixed at creation & don't change.");
+            } else if (cursorIndex == 3 && heroSession.switchedToZeroExpJob) {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "Note: 0-EXP job selected (equipment unchanged).");
             } else {
                 snprintf(statusBanner, sizeof(statusBanner),
                          "hero.sav Slot %d | %d field(s) modified",
@@ -1885,30 +2044,40 @@ int main(int argc, char** argv) {
             };
 
             int totalMod = countModifiedHeroFields(heroSession);
+            int maxShow = heroSession.switchedToZeroExpJob ? 3 : 4;
             int shown = 0;
             char tr[48];
 
-            if (heroSession.nameModified && shown < 4) {
+            if (heroSession.nameModified && shown < maxShow) {
                 snprintf(tr, sizeof(tr), "%.12s -> %.12s",
                          heroSession.originalNameUtf8, heroSession.stagedNameUtf8);
                 pushInfo("Name", tr, Theme::colOkGreen(), UI_ICON_PARTY);
                 shown++;
             }
-            if (heroSession.warCryModified && shown < 4) {
+            if (heroSession.warCryModified && shown < maxShow) {
                 snprintf(tr, sizeof(tr), "%.10s -> %.10s",
                          heroSession.originalWarCryUtf8[0] ? heroSession.originalWarCryUtf8 : "(Empty)",
                          heroSession.stagedWarCryUtf8[0] ? heroSession.stagedWarCryUtf8 : "(Empty)");
                 pushInfo("War Cry", tr, Theme::colOkGreen(), UI_ICON_PARTY);
                 shown++;
             }
-            if (heroSession.personalityModified && shown < 4) {
+            if (heroSession.personalityModified && shown < maxShow) {
                 snprintf(tr, sizeof(tr), "%s -> %s",
                          getPersonalityName(heroSession.originalPersonality),
                          getPersonalityName(heroSession.stagedPersonality));
                 pushInfo("Personality", tr, Theme::colOkGreen(), UI_ICON_PARTY);
                 shown++;
             }
-            if (heroSession.levelModified && shown < 4) {
+            if (heroSession.jobModified && shown < maxShow) {
+                snprintf(tr, sizeof(tr), "%s -> %s",
+                         getJobName(heroSession.originalJobId),
+                         getJobName(heroSession.stagedJobId));
+                pushInfo("Class / Job", tr,
+                         heroSession.switchedToZeroExpJob ? Theme::colCrimson() : Theme::colOkGreen(),
+                         UI_ICON_PARTY);
+                shown++;
+            }
+            if (heroSession.levelModified && shown < maxShow) {
                 snprintf(tr, sizeof(tr), "Lv.%u -> Lv.%u (%lu EXP)",
                          (unsigned)heroSession.originalLevel,
                          (unsigned)heroSession.stagedLevel,
@@ -1916,7 +2085,7 @@ int main(int argc, char** argv) {
                 pushInfo("Level", tr, Theme::colOkGreen(), UI_ICON_PARTY);
                 shown++;
             }
-            for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT && shown < 4; f++) {
+            for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT && shown < maxShow; f++) {
                 if (heroSession.foodModified[f]) {
                     char fLbl[32];
                     snprintf(fLbl, sizeof(fLbl), "Grub %s", getFoodStatName(f));
@@ -1931,6 +2100,10 @@ int main(int argc, char** argv) {
             if (totalMod > shown) {
                 snprintf(tr, sizeof(tr), "+%d more field(s)", totalMod - shown);
                 pushInfo("Additional", tr, Theme::colOkGreen());
+            }
+            if (heroSession.switchedToZeroExpJob) {
+                pushInfo("Class Warning", "Lv.1 (0 EXP) job; verify gear in-game",
+                         Theme::colCrimson(), UI_ICON_ALERT);
             }
 
             pushInfo("File Written", "hero.sav (CFSD untouched)", Theme::colHeader(), UI_ICON_FILES);
@@ -1956,10 +2129,111 @@ int main(int argc, char** argv) {
                                    false, rows,
                                    "Press [A] to write hero.sav & verify 7/7 SHA-256. "
                                    "Press [B] to go back without writing.");
-            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Mii Change(s)", totalMod);
+            snprintf(statusBanner, sizeof(statusBanner), "%s",
+                     heroSession.switchedToZeroExpJob
+                         ? "Warning: Switching to 0-EXP job (gear untouched)"
+                         : "Confirm Party Mii Changes");
             snprintf(bottomHint, sizeof(bottomHint),
                      "[A] Confirm & Save hero.sav\n"
                      "[B] Back to Mii Editor (No Write)\n"
+                     "[START] Exit");
+        } else if (state == STATE_EDIT_RELATIONSHIPS) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            for (int i = 0; i < relSession.pairCount; i++) {
+                const RelationshipPairEntry& p = relSession.pairs[i];
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.12s <-> %.12s", p.nameA, p.nameB);
+                if (p.modified) {
+                    snprintf(r.value, sizeof(r.value), "Lv.%u -> Lv.%u",
+                             (unsigned)p.originalLevel, (unsigned)p.stagedLevel);
+                    r.valueColor = Theme::colOkGreen();
+                } else {
+                    snprintf(r.value, sizeof(r.value), "Lv.%u%s",
+                             (unsigned)p.originalLevel,
+                             p.originallyAsymmetric ? " (~)" : "");
+                    r.valueColor = Theme::colHeader();
+                }
+                r.icon = UI_ICON_PARTY;
+                rows.push_back(r);
+            }
+            drawTopListFrame(ui, "Party Relationships (Symmetric)",
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+
+            int modCnt = countModifiedRelationships(relSession);
+            if (cursorIndex >= 0 && cursorIndex < relSession.pairCount) {
+                const RelationshipPairEntry& fp = relSession.pairs[cursorIndex];
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "Raw EXP A->B:%u B->A:%u | %d pair(s) mod",
+                         (unsigned)fp.originalExpAB, (unsigned)fp.originalExpBA, modCnt);
+            } else {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "%d pair(s) | %d modified", relSession.pairCount, modCnt);
+            }
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[</>] -/+1  [L/R] -/+10  [X] Max 99  [SEL] Revert\n"
+                     "[Y/A] Review (%d)   [B] Cancel All",
+                     modCnt);
+        } else if (state == STATE_CONFIRM_RELATIONSHIPS) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+            int totalMod = countModifiedRelationships(relSession);
+            char countVal[32];
+            snprintf(countVal, sizeof(countVal), "%d pair(s) changed", totalMod);
+            pushInfo("Relationship Changes", countVal, Theme::colOkGreen(), UI_ICON_PARTY);
+
+            int shown = 0;
+            for (int i = 0; i < relSession.pairCount && shown < 3; i++) {
+                const RelationshipPairEntry& p = relSession.pairs[i];
+                if (p.modified) {
+                    char pairLbl[40];
+                    char tr[36];
+                    snprintf(pairLbl, sizeof(pairLbl), "%.10s <-> %.10s", p.nameA, p.nameB);
+                    snprintf(tr, sizeof(tr), "Lv.%u -> Lv.%u (%u EXP)",
+                             (unsigned)p.originalLevel, (unsigned)p.stagedLevel, (unsigned)p.stagedExp);
+                    pushInfo(pairLbl, tr, Theme::colOkGreen());
+                    shown++;
+                }
+            }
+            if (totalMod > 3) {
+                char moreBuf[32];
+                snprintf(moreBuf, sizeof(moreBuf), "+%d more pair(s)", totalMod - 3);
+                pushInfo("Additional", moreBuf, Theme::colOkGreen());
+            }
+            pushInfo("File Written", "hero.sav (both A->B & B->A)", Theme::colHeader(), UI_ICON_FILES);
+            char backupStat[48];
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
+
+            drawTopDetailCardFrame(ui, "Confirm Relationships Edit",
+                                   "Save Symmetric Levels?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write hero.sav & verify 7/7 SHA-256. "
+                                   "Press [B] to go back without writing.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Relationship Change(s)", totalMod);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm & Save hero.sav\n"
+                     "[B] Back to Relationships (No Write)\n"
                      "[START] Exit");
         } else if (state == STATE_FILE_DETAILS) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];

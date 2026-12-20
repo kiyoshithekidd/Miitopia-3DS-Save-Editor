@@ -45,6 +45,11 @@ static const int    MIITOPIA_FOOD_STAT_COUNT   = 6;
 static const u8     MAX_HERO_LEVEL             = 50u;
 static const u8     MAX_FOOD_BONUS             = 99u;
 static const u32    MAX_FOOD_EXP               = 8000u;
+static const int    MIITOPIA_JOB_COUNT         = 15;
+static const u8     MAX_REL_LEVEL              = 99u;
+static const u16    REL_EXP_PER_LEVEL          = 5u;
+static const u16    MAX_REL_EXP                = 490u;
+static const int    MIITOPIA_MAX_REL_PAIRS     = 45;
 
 static const u32 HERO_OFF_WEST_NAME        = 0x70u;
 static const u32 HERO_OFF_WEST_WARCRY      = 0x86u;
@@ -179,6 +184,8 @@ u8 expToLevel(u32 exp);
 u32 levelToExp(u8 level);
 u8 foodExpToBonus(u32 foodExp);
 u32 foodBonusToExp(u8 bonus);
+u8 relExpToLevel(u16 relExp);
+u16 relLevelToExp(u8 level);
 
 void formatUintWithCommas(u32 val, char* out, size_t outSize);
 
@@ -293,13 +300,19 @@ bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
                          RawSaveFolder& outNewRaw,
                          std::string& outError);
 
-// --- Milestone 6a: Single-Mii Core Editor (hero.sav only, US/EU) ---
+// --- Milestone 6a/6b: Single-Mii Core & Class Editor (hero.sav only, US/EU) ---
 
 struct HeroMiiEditSession {
     int slotIndex;
+    u8 originalJobId;
+    u8 stagedJobId;
     u8 jobId;
     const char* jobName;
+    bool jobEditable;
+    bool jobModified;
+    bool switchedToZeroExpJob;
     bool levelEditable;
+    u32 originalJobExp[14];
 
     char originalNameUtf8[40];
     char stagedNameUtf8[40];
@@ -331,6 +344,7 @@ HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSumma
 bool setHeroEditName(HeroMiiEditSession& edit, const char* utf8Name);
 void setHeroEditWarCry(HeroMiiEditSession& edit, const char* utf8WarCry);
 void stepHeroEditPersonality(HeroMiiEditSession& edit, int delta);
+void stepHeroEditJob(HeroMiiEditSession& edit, int delta);
 void stepHeroEditLevel(HeroMiiEditSession& edit, int delta);
 void setHeroEditLevelMax(HeroMiiEditSession& edit);
 void stepHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex, int delta);
@@ -338,6 +352,7 @@ void setHeroEditFoodBonusMax(HeroMiiEditSession& edit, int statIndex);
 void revertHeroEditName(HeroMiiEditSession& edit);
 void revertHeroEditWarCry(HeroMiiEditSession& edit);
 void revertHeroEditPersonality(HeroMiiEditSession& edit);
+void revertHeroEditJob(HeroMiiEditSession& edit);
 void revertHeroEditLevel(HeroMiiEditSession& edit);
 void revertHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex);
 void revertAllHeroEdits(HeroMiiEditSession& edit);
@@ -347,3 +362,36 @@ bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
                            const HeroMiiEditSession& edit,
                            RawSaveFolder& outNewRaw,
                            std::string& outError);
+
+// --- Milestone 6b: Symmetric Party Relationships Editor (hero.sav only, US/EU) ---
+
+struct RelationshipPairEntry {
+    int slotA;
+    int slotB;
+    char nameA[40];
+    char nameB[40];
+    u16 originalExpAB;
+    u16 originalExpBA;
+    bool originallyAsymmetric;
+    u8 originalLevel;
+    u8 stagedLevel;
+    u16 stagedExp;
+    bool modified;
+};
+
+struct RelationshipEditSession {
+    int pairCount;
+    RelationshipPairEntry pairs[MIITOPIA_MAX_REL_PAIRS];
+};
+
+RelationshipEditSession initRelationshipEditSession(const MiitopiaSaveSummary& summary);
+void stepRelationshipPair(RelationshipEditSession& edit, int pairIndex, int delta);
+void setRelationshipPairMax(RelationshipEditSession& edit, int pairIndex);
+void revertRelationshipPair(RelationshipEditSession& edit, int pairIndex);
+void revertAllRelationshipEdits(RelationshipEditSession& edit);
+int countModifiedRelationships(const RelationshipEditSession& edit);
+bool canConfirmRelationshipEdit(const RelationshipEditSession& edit);
+bool applyRelationshipBatchToRaw(const RawSaveFolder& srcRaw,
+                                 const RelationshipEditSession& edit,
+                                 RawSaveFolder& outNewRaw,
+                                 std::string& outError);
