@@ -1,4 +1,5 @@
 #include "backup_manager.h"
+#include "miitopia_grub_names.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
 #include "ui_shell.h"
@@ -7,8 +8,10 @@
 #include <string.h>
 #include <vector>
 
-static const int SUMMARY_ROW_COUNT = 12;
+static const int SUMMARY_ROW_COUNT = 14;
 static const u32 STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN | KEY_L | KEY_R;
+static const u32 BATCH_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R;
+static const u32 GRUB_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT;
 static const int REPEAT_DELAY_FRAMES = 20;
 static const int REPEAT_INTERVAL_FRAMES = 4;
 
@@ -21,6 +24,10 @@ enum MenuState {
     STATE_CONFIRM_RESTORE,
     STATE_EDIT_RESOURCE,
     STATE_CONFIRM_EDIT,
+    STATE_EDIT_SPRINKLES,
+    STATE_CONFIRM_SPRINKLES,
+    STATE_EDIT_GRUB,
+    STATE_CONFIRM_GRUB,
     STATE_RECOVERY,
     STATE_REFUSED
 };
@@ -56,7 +63,7 @@ static int buildTouchButtons(MenuState state,
                              bool hasRawAttempt,
                              const PendingTransaction& pendingTx,
                              TouchButton outBtns[5]) {
-    if (state == STATE_EDIT_RESOURCE) {
+    if (state == STATE_EDIT_RESOURCE || state == STATE_EDIT_SPRINKLES) {
         outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DLEFT,  "-Step",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
         outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DRIGHT, "+Step",
@@ -70,7 +77,21 @@ static int buildTouchButtons(MenuState state,
         return 5;
     }
 
-    if (state == STATE_CONFIRM_EDIT) {
+    if (state == STATE_EDIT_GRUB) {
+        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DLEFT,  "-1",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DRIGHT, "+1",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_Y,      "Filter",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_A,      "Review",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,      "Cancel",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 5;
+    }
+
+    if (state == STATE_CONFIRM_EDIT || state == STATE_CONFIRM_SPRINKLES || state == STATE_CONFIRM_GRUB) {
         outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Save",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
         outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
@@ -224,6 +245,10 @@ int main(int argc, char** argv) {
     char statusToast[96] = "";
 
     ResourceEditSession editSession = initResourceEditSession(RES_GOLD, summary);
+    SprinkleEditSession sprinkleSession = initSprinkleEditSession(summary);
+    GrubEditSession grubSession = initGrubEditSession(summary);
+    GrubFilterMode grubFilter = GRUB_FILTER_ALL;
+    std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
     std::string sessionBackupDir;
     std::string sessionBackupFolderName;
@@ -381,7 +406,35 @@ int main(int argc, char** argv) {
                         repeatHoldFrames = 0;
                         state = STATE_EDIT_RESOURCE;
                     }
-                } else if (cursorIndex == 6 && selectedSourceIdx >= 0) {
+                } else if (cursorIndex == 6) {
+                    if (!summary.regionWriteSupported) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "JP saves are read-only in v1 (editing locked).");
+                    } else {
+                        summaryReturnCursor = cursorIndex;
+                        sprinkleSession = initSprinkleEditSession(summary);
+                        cursorIndex = 0;
+                        scrollOffset = 0;
+                        repeatKeyMask = 0;
+                        repeatHoldFrames = 0;
+                        state = STATE_EDIT_SPRINKLES;
+                    }
+                } else if (cursorIndex == 7) {
+                    if (!summary.regionWriteSupported) {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "JP saves are read-only in v1 (editing locked).");
+                    } else {
+                        summaryReturnCursor = cursorIndex;
+                        grubSession = initGrubEditSession(summary);
+                        grubFilter = GRUB_FILTER_ALL;
+                        buildFilteredGrubIndices(grubSession, grubFilter, filteredGrubIndices);
+                        cursorIndex = 0;
+                        scrollOffset = 0;
+                        repeatKeyMask = 0;
+                        repeatHoldFrames = 0;
+                        state = STATE_EDIT_GRUB;
+                    }
+                } else if (cursorIndex == 8 && selectedSourceIdx >= 0) {
                     renderBusyFrame(ui, "Backing Up Save...",
                                     "Copying 7 files & verifying SHA-256...", false);
                     BackupRecord newRec;
@@ -395,7 +448,7 @@ int main(int argc, char** argv) {
                         snprintf(statusToast, sizeof(statusToast), "Backup failed: %.70s",
                                  err.c_str());
                     }
-                } else if (cursorIndex == 7 && selectedSourceIdx >= 0) {
+                } else if (cursorIndex == 9 && selectedSourceIdx >= 0) {
                     if (!summary.regionWriteSupported) {
                         snprintf(statusToast, sizeof(statusToast),
                                  "JP saves are read-only in v1 (restore locked).");
@@ -406,23 +459,23 @@ int main(int argc, char** argv) {
                         scrollOffset = 0;
                         state = STATE_BACKUP_BROWSER;
                     }
-                } else if (cursorIndex == 8) {
+                } else if (cursorIndex == 10) {
                     summaryReturnCursor = cursorIndex;
                     state = STATE_PARTY_LIST;
                     cursorIndex = 0;
                     scrollOffset = 0;
-                } else if (cursorIndex == 9) {
+                } else if (cursorIndex == 11) {
                     summaryReturnCursor = cursorIndex;
                     state = STATE_FILE_DETAILS;
                     cursorIndex = 0;
                     scrollOffset = 0;
-                } else if (cursorIndex == 10 && selectedSourceIdx >= 0) {
+                } else if (cursorIndex == 12 && selectedSourceIdx >= 0) {
                     std::string report = formatInspectReport(sources[selectedSourceIdx], currentRaw, summary);
                     bool logged = writeInspectLog(storagePaths.inspectLogPath.c_str(), report);
                     snprintf(statusToast, sizeof(statusToast), "%s",
                              logged ? "Saved sdmc:/3ds/mtse/inspect_log.txt"
                                     : "Failed to write inspect_log.txt");
-                } else if (cursorIndex == 11) {
+                } else if (cursorIndex == 13) {
                     summaryReturnCursor = cursorIndex;
                     renderBusyFrame(ui, "Scanning Saves...", "Refreshing available save sources...", true);
                     discoverSaveSources(sources);
@@ -534,6 +587,240 @@ int main(int argc, char** argv) {
                         } else {
                             snprintf(statusToast, sizeof(statusToast),
                                      "Saved & verified 7/7 SHA-256!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_SUMMARY;
+                    cursorIndex = summaryReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
+        } else if (state == STATE_EDIT_SPRINKLES) {
+            adjustListNav(kDown, MIITOPIA_SPRINKLE_COUNT, cursorIndex, scrollOffset);
+            const SprinkleMeta& sm = getSprinkleMeta(cursorIndex);
+
+            u32 kDownStep = kDown & BATCH_STEP_KEY_MASK;
+            u32 kHeldStep = kHeld & BATCH_STEP_KEY_MASK;
+            if (kDownStep != 0) {
+                repeatKeyMask = kDownStep;
+                repeatHoldFrames = 0;
+            } else if (kHeldStep != 0 && kHeldStep == repeatKeyMask) {
+                repeatHoldFrames++;
+                if (repeatHoldFrames >= REPEAT_DELAY_FRAMES &&
+                    ((repeatHoldFrames - REPEAT_DELAY_FRAMES) % REPEAT_INTERVAL_FRAMES) == 0) {
+                    kDownStep = repeatKeyMask;
+                }
+            } else {
+                repeatKeyMask = kHeldStep;
+                repeatHoldFrames = 0;
+            }
+
+            if (kDownStep != 0) {
+                statusToast[0] = '\0';
+                if (kDownStep & KEY_DLEFT)  stepSprinkleEdit(sprinkleSession, cursorIndex, -(int)sm.stepSmall);
+                if (kDownStep & KEY_DRIGHT) stepSprinkleEdit(sprinkleSession, cursorIndex,  (int)sm.stepSmall);
+                if (kDownStep & KEY_L)      stepSprinkleEdit(sprinkleSession, cursorIndex, -(int)sm.stepMedium);
+                if (kDownStep & KEY_R)      stepSprinkleEdit(sprinkleSession, cursorIndex,  (int)sm.stepMedium);
+            }
+
+            if (kDown & KEY_X) {
+                setSprinkleEditMax(sprinkleSession, cursorIndex);
+                statusToast[0] = '\0';
+            } else if (kDown & KEY_Y) {
+                revertSprinkleEdit(sprinkleSession, cursorIndex);
+                snprintf(statusToast, sizeof(statusToast), "Reverted %s.", sm.name);
+            } else if (kDown & KEY_B) {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                state = STATE_SUMMARY;
+                cursorIndex = summaryReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Sprinkle edits cancelled. Save untouched.");
+            } else if (kDown & KEY_A) {
+                if (!canConfirmSprinkleEdit(sprinkleSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No sprinkle changes yet. Adjust or [B] Cancel.");
+                } else {
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_SPRINKLES;
+                }
+            }
+        } else if (state == STATE_CONFIRM_SPRINKLES) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_SPRINKLES;
+                snprintf(statusToast, sizeof(statusToast), "Back to Sprinkles (not saved yet).");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Sprinkles...",
+                                "Backing up, writing common.sav, verifying 7/7...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitSprinkleBatchEdit(storagePaths, activeSrc,
+                                                      currentRaw, summary,
+                                                      sprinkleSession,
+                                                      sessionBackedUp,
+                                                      sessionBackupDir,
+                                                      createdNewBackup,
+                                                      createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_SUMMARY;
+                        cursorIndex = summaryReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Sprinkles saved! Bak: %.40s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Sprinkles saved & verified 7/7 SHA-256!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_SUMMARY;
+                    cursorIndex = summaryReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
+            }
+        } else if (state == STATE_EDIT_GRUB) {
+            int visibleCount = (int)filteredGrubIndices.size();
+            if (visibleCount > 0) {
+                if (kDown & KEY_L) {
+                    cursorIndex -= MAX_VISIBLE_ROWS;
+                    if (cursorIndex < 0) cursorIndex = 0;
+                    if (cursorIndex < scrollOffset) scrollOffset = cursorIndex;
+                } else if (kDown & KEY_R) {
+                    cursorIndex += MAX_VISIBLE_ROWS;
+                    if (cursorIndex >= visibleCount) cursorIndex = visibleCount - 1;
+                    if (cursorIndex >= scrollOffset + MAX_VISIBLE_ROWS) {
+                        scrollOffset = cursorIndex - MAX_VISIBLE_ROWS + 1;
+                    }
+                } else {
+                    adjustListNav(kDown, visibleCount, cursorIndex, scrollOffset);
+                }
+
+                int slotIdx = filteredGrubIndices[cursorIndex];
+                u32 kDownStep = kDown & GRUB_STEP_KEY_MASK;
+                u32 kHeldStep = kHeld & GRUB_STEP_KEY_MASK;
+                if (kDownStep != 0) {
+                    repeatKeyMask = kDownStep;
+                    repeatHoldFrames = 0;
+                } else if (kHeldStep != 0 && kHeldStep == repeatKeyMask) {
+                    repeatHoldFrames++;
+                    if (repeatHoldFrames >= REPEAT_DELAY_FRAMES &&
+                        ((repeatHoldFrames - REPEAT_DELAY_FRAMES) % REPEAT_INTERVAL_FRAMES) == 0) {
+                        kDownStep = repeatKeyMask;
+                    }
+                } else {
+                    repeatKeyMask = kHeldStep;
+                    repeatHoldFrames = 0;
+                }
+
+                if (kDownStep != 0) {
+                    statusToast[0] = '\0';
+                    if (kDownStep & KEY_DLEFT)  stepGrubEdit(grubSession, slotIdx, -1);
+                    if (kDownStep & KEY_DRIGHT) stepGrubEdit(grubSession, slotIdx,  1);
+                }
+
+                if (kDown & KEY_X) {
+                    setGrubEditMax(grubSession, slotIdx);
+                    statusToast[0] = '\0';
+                } else if (kDown & KEY_SELECT) {
+                    revertGrubEdit(grubSession, slotIdx);
+                    snprintf(statusToast, sizeof(statusToast), "Reverted %.32s.", getGrubName(slotIdx));
+                }
+            }
+
+            if (kDown & KEY_Y) {
+                grubFilter = (GrubFilterMode)(((int)grubFilter + 1) % 3);
+                buildFilteredGrubIndices(grubSession, grubFilter, filteredGrubIndices);
+                cursorIndex = 0;
+                scrollOffset = 0;
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                snprintf(statusToast, sizeof(statusToast), "Filter: %s (%zu items)",
+                         getGrubFilterLabel(grubFilter), filteredGrubIndices.size());
+            } else if (kDown & KEY_B) {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                state = STATE_SUMMARY;
+                cursorIndex = summaryReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Grub edits cancelled. Save untouched.");
+            } else if (kDown & KEY_A) {
+                if (!canConfirmGrubEdit(grubSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No grub changes yet. Adjust or [B] Cancel.");
+                } else {
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_GRUB;
+                }
+            }
+        } else if (state == STATE_CONFIRM_GRUB) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_GRUB;
+                snprintf(statusToast, sizeof(statusToast), "Back to Grub (not saved yet).");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Grub...",
+                                "Backing up, writing common.sav, verifying 7/7...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitGrubBatchEdit(storagePaths, activeSrc,
+                                                  currentRaw, summary,
+                                                  grubSession,
+                                                  sessionBackedUp,
+                                                  sessionBackupDir,
+                                                  createdNewBackup,
+                                                  createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_SUMMARY;
+                        cursorIndex = summaryReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Grub saved! Bak: %.42s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Grub saved & verified 7/7 SHA-256!");
                         }
                     } else {
                         state = STATE_REFUSED;
@@ -780,6 +1067,14 @@ int main(int argc, char** argv) {
                      summary.candiesAboveGameCap ? " (>cap)" : "");
             pushRow("MP Candies", valBuf, resValCol, UI_ICON_CANDIES);
 
+            snprintf(valBuf, sizeof(valBuf), "HP %u / MP %u >",
+                     (unsigned)summary.sprinkles[0], (unsigned)summary.sprinkles[1]);
+            pushRow("Sprinkles (5)", valBuf, resValCol, UI_ICON_CANDIES);
+
+            snprintf(valBuf, sizeof(valBuf), "%d / %d owned >",
+                     summary.ownedGrubTypes, MIITOPIA_GRUB_COUNT);
+            pushRow("Grub Inventory", valBuf, resValCol, UI_ICON_BANANAS);
+
             if (backupCountForSource > 0) {
                 snprintf(valBuf, sizeof(valBuf), "%d saved", backupCountForSource);
             } else {
@@ -931,6 +1226,202 @@ int main(int argc, char** argv) {
             snprintf(bottomHint, sizeof(bottomHint),
                      "[A] Confirm & Save common.sav\n"
                      "[B] Cancel (No Backup or Write)\n"
+                     "[START] Exit");
+        } else if (state == STATE_EDIT_SPRINKLES) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+                const SprinkleMeta& sm = getSprinkleMeta(i);
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%s (max %u)", sm.name, (unsigned)sm.maxValue);
+                if (sprinkleSession.modified[i]) {
+                    snprintf(r.value, sizeof(r.value), "%u -> %u",
+                             (unsigned)sprinkleSession.originalValues[i],
+                             (unsigned)sprinkleSession.stagedValues[i]);
+                    r.valueColor = Theme::colOkGreen();
+                } else {
+                    snprintf(r.value, sizeof(r.value), "%u%s",
+                             (unsigned)sprinkleSession.stagedValues[i],
+                             sprinkleSession.originalAboveCap[i] ? " (>cap)" : "");
+                    r.valueColor = sprinkleSession.originalAboveCap[i]
+                        ? Theme::colCrimson() : Theme::colHeader();
+                }
+                r.icon = UI_ICON_CANDIES;
+                rows.push_back(r);
+            }
+            drawTopListFrame(ui, "Edit Sprinkles (Batch)",
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+            int modCnt = countModifiedSprinkles(sprinkleSession);
+            snprintf(statusBanner, sizeof(statusBanner),
+                     "Modified: %d/5 | Unlock 0x0100=%u (RO)",
+                     modCnt, (unsigned)sprinkleSession.unlockByteReadOnly);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[</>] Small  [L/R] Med  [X] Max  [Y] Revert\n"
+                     "[A] Review & Save (%d)   [B] Cancel All",
+                     modCnt);
+        } else if (state == STATE_CONFIRM_SPRINKLES) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+            pushInfo("Target Save", activeSrc.displayLabel, Theme::colHeader(), UI_ICON_TARGET);
+            int shown = 0;
+            int totalMod = countModifiedSprinkles(sprinkleSession);
+            for (int i = 0; i < MIITOPIA_SPRINKLE_COUNT; i++) {
+                if (sprinkleSession.modified[i] &&
+                    sprinkleSession.stagedValues[i] != sprinkleSession.originalValues[i]) {
+                    if (shown < 3) {
+                        const SprinkleMeta& sm = getSprinkleMeta(i);
+                        char tr[40];
+                        snprintf(tr, sizeof(tr), "%u -> %u",
+                                 (unsigned)sprinkleSession.originalValues[i],
+                                 (unsigned)sprinkleSession.stagedValues[i]);
+                        pushInfo(sm.name, tr, Theme::colOkGreen(), UI_ICON_CANDIES);
+                    }
+                    shown++;
+                }
+            }
+            if (totalMod > 3) {
+                char moreBuf[32];
+                snprintf(moreBuf, sizeof(moreBuf), "+%d more sprinkle(s)", totalMod - 3);
+                pushInfo("Additional", moreBuf, Theme::colOkGreen());
+            }
+            pushInfo("File Written", "common.sav (0x0100 untouched)", Theme::colHeader(), UI_ICON_FILES);
+            char backupStat[48];
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
+
+            drawTopDetailCardFrame(ui, "Confirm Sprinkles Edit",
+                                   "Save Sprinkle Changes?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write common.sav & verify 7/7 SHA-256. "
+                                   "Press [B] to go back without writing.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Sprinkle Change(s)", totalMod);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm & Save common.sav\n"
+                     "[B] Back to Sprinkles (No Write)\n"
+                     "[START] Exit");
+        } else if (state == STATE_EDIT_GRUB) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            if (filteredGrubIndices.empty()) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "(No grub in '%s' filter)",
+                         getGrubFilterLabel(grubFilter));
+                snprintf(r.value, sizeof(r.value), "[Y] Filter");
+                r.valueColor = Theme::colTextMuted();
+                rows.push_back(r);
+            } else {
+                for (size_t i = 0; i < filteredGrubIndices.size(); i++) {
+                    int slotIdx = filteredGrubIndices[i];
+                    UIRow r;
+                    snprintf(r.label, sizeof(r.label), "%.38s", getGrubName(slotIdx));
+                    if (grubSession.modified[slotIdx]) {
+                        snprintf(r.value, sizeof(r.value), "%u -> %u",
+                                 (unsigned)grubSession.originalValues[slotIdx],
+                                 (unsigned)grubSession.stagedValues[slotIdx]);
+                        r.valueColor = Theme::colOkGreen();
+                    } else {
+                        snprintf(r.value, sizeof(r.value), "%u%s",
+                                 (unsigned)grubSession.stagedValues[slotIdx],
+                                 grubSession.originalAboveCap[slotIdx] ? " (>99)" : "");
+                        r.valueColor = grubSession.originalAboveCap[slotIdx]
+                            ? Theme::colCrimson()
+                            : (grubSession.stagedValues[slotIdx] > 0u ? Theme::colHeader() : Theme::colTextMuted());
+                    }
+                    r.icon = UI_ICON_BANANAS;
+                    rows.push_back(r);
+                }
+            }
+            char hdrTitle[48];
+            snprintf(hdrTitle, sizeof(hdrTitle), "Grub [%s]", getGrubFilterLabel(grubFilter));
+            drawTopListFrame(ui, hdrTitle,
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+            int modCnt = countModifiedGrub(grubSession);
+            snprintf(statusBanner, sizeof(statusBanner),
+                     "%zu shown | %d modified (cap 99)",
+                     filteredGrubIndices.size(), modCnt);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[</>] -/+1  [L/R] Page  [X] Max 99  [SEL] Revert\n"
+                     "[Y] Filter   [A] Review (%d)   [B] Cancel All",
+                     modCnt);
+        } else if (state == STATE_CONFIRM_GRUB) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+            int totalMod = countModifiedGrub(grubSession);
+            char countVal[32];
+            snprintf(countVal, sizeof(countVal), "%d dish(es) changed", totalMod);
+            pushInfo("Grub Changes", countVal, Theme::colOkGreen(), UI_ICON_BANANAS);
+
+            int shown = 0;
+            for (int i = 0; i < MIITOPIA_GRUB_COUNT && shown < 3; i++) {
+                if (grubSession.modified[i] &&
+                    grubSession.stagedValues[i] != grubSession.originalValues[i]) {
+                    char tr[32];
+                    snprintf(tr, sizeof(tr), "%u -> %u",
+                             (unsigned)grubSession.originalValues[i],
+                             (unsigned)grubSession.stagedValues[i]);
+                    pushInfo(getGrubName(i), tr, Theme::colOkGreen());
+                    shown++;
+                }
+            }
+            if (totalMod > 3) {
+                char moreBuf[32];
+                snprintf(moreBuf, sizeof(moreBuf), "+%d more dish(es)", totalMod - 3);
+                pushInfo("Additional", moreBuf, Theme::colOkGreen());
+            }
+            pushInfo("File Written", "common.sav (catalog untouched)", Theme::colHeader(), UI_ICON_FILES);
+            char backupStat[48];
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
+
+            drawTopDetailCardFrame(ui, "Confirm Grub Inventory Edit",
+                                   "Save Grub Changes?",
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write common.sav & verify 7/7 SHA-256. "
+                                   "Press [B] to go back without writing.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Grub Change(s)", totalMod);
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Confirm & Save common.sav\n"
+                     "[B] Back to Grub (No Write)\n"
                      "[START] Exit");
         } else if (state == STATE_BACKUP_BROWSER) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];

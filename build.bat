@@ -96,7 +96,7 @@ if "%HOST_CXX%"=="" (
 )
 
 echo Running host unit tests with %HOST_CXX%...
-%HOST_CXX% -std=gnu++17 -Wall -Wextra -Werror -O2 -DHOST_TEST -Iinclude tests\test_miitopia_save.cpp source\miitopia_save.cpp source\save_backend.cpp source\sha256.cpp source\backup_manager.cpp source\ui_shell.cpp -o tests\test_runner.exe
+%HOST_CXX% -std=gnu++17 -Wall -Wextra -Werror -O2 -DHOST_TEST -Iinclude tests\test_miitopia_save.cpp source\miitopia_save.cpp source\miitopia_grub_names.cpp source\save_backend.cpp source\sha256.cpp source\backup_manager.cpp source\ui_shell.cpp -o tests\test_runner.exe
 if %ERRORLEVEL% NEQ 0 (
     echo HOST TEST COMPILE FAILED
     exit /b %ERRORLEVEL%

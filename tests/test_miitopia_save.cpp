@@ -1,4 +1,5 @@
 #include "backup_manager.h"
+#include "miitopia_grub_names.h"
 #include "miitopia_save.h"
 #include "save_backend.h"
 #include "sha256.h"
@@ -1601,13 +1602,226 @@ static void testM5AConsumablesReadOnlyParsingAndInspectLog() {
     std::string report = formatInspectReport(src, raw, summary);
     assert(report.find("--- Sprinkles (common.sav 0x00F4..0x00FD") != std::string::npos);
     assert(report.find("Unlock Byte (0x0100)         : 0x03 (3) [read-only]") != std::string::npos);
-    assert(report.find("Slot4 Shield/Hyper? (0x00FC) : 99 [>normal cap]") != std::string::npos);
+    assert(report.find("Shield Sprinkles (0x00FC)    : 99 [>normal cap]") != std::string::npos);
     assert(report.find("Owned Types: 3 / 196 [some >99 cap]") != std::string::npos);
-    assert(report.find("[  0] 0x002C : 1") != std::string::npos);
-    assert(report.find("[ 42] 0x0056 : 9") != std::string::npos);
-    assert(report.find("[195] 0x00EF : 120 [>99 cap]") != std::string::npos);
+    assert(report.find("[  0] 0x002C Slime Jelly") != std::string::npos);
+    assert(report.find("[195] 0x00EF Grilled Mahimahi") != std::string::npos);
+    assert(report.find(": 120 [>99 cap]") != std::string::npos);
     assert(report.find("Catalog Bitmask (0x0218..0x0231, read-only): 45 17") != std::string::npos);
     printf("[PASS] testM5AConsumablesReadOnlyParsingAndInspectLog\n");
+}
+
+static void testM5SprinkleBatchSteppingCapsAndOverCap() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 0u, 20u);  // HP
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 2u, 10u);  // MP
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 4u, 1u);   // Life
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 6u, 5u);   // Hyper
+    writeU16LE(raw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 8u, 99u);  // Shield (>5 cap)
+    raw.files[0].bytes[COMMON_OFF_SPRINKLE_UNLOCK] = 3u;
+
+    MiitopiaSaveSummary summary;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, summary));
+    SprinkleEditSession edit = initSprinkleEditSession(summary);
+    assert(edit.unlockByteReadOnly == 3u);
+    assert(!canConfirmSprinkleEdit(edit));
+    assert(edit.originalAboveCap[4] && edit.stagedValues[4] == 99u);
+
+    // Stepping HP up and past cap clamps to 999
+    stepSprinkleEdit(edit, 0, 2000);
+    assert(edit.stagedValues[0] == MAX_SPRINKLE_HP && edit.modified[0]);
+    // Stepping MP down below 0 clamps to 0
+    stepSprinkleEdit(edit, 1, -50);
+    assert(edit.stagedValues[1] == 0u && edit.modified[1]);
+    // Stepping over-cap Shield clamps into 0..5 range
+    stepSprinkleEdit(edit, 4, 1);
+    assert(edit.stagedValues[4] == MAX_SPRINKLE_SHIELD && edit.modified[4]);
+    assert(countModifiedSprinkles(edit) == 3);
+    assert(canConfirmSprinkleEdit(edit));
+
+    // Revert single item and all items
+    revertSprinkleEdit(edit, 4);
+    assert(edit.stagedValues[4] == 99u && !edit.modified[4]);
+    assert(countModifiedSprinkles(edit) == 2);
+    revertAllSprinkleEdits(edit);
+    assert(countModifiedSprinkles(edit) == 0);
+    assert(!canConfirmSprinkleEdit(edit));
+    printf("[PASS] testM5SprinkleBatchSteppingCapsAndOverCap\n");
+}
+
+static void testM5SprinkleBatchApplyAndCommitEndToEnd() {
+    std::string root = makeTempDir("m5_sprinkle");
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/cp_save";
+
+    RawSaveFolder baseRaw = makeSyntheticSave(false);
+    writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 0u, 20u);
+    writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 2u, 10u);
+    writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 4u, 0u);
+    writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 6u, 2u);
+    writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 8u, 3u);
+    baseRaw.files[0].bytes[COMMON_OFF_SPRINKLE_UNLOCK] = 2u;
+    assert(writeRawSaveToDir(saveDir, baseRaw));
+
+    SaveSourceInfo target = makeCheckpointSource("M5Sprinkle", saveDir, REGION_US);
+    MiitopiaSaveSummary summary;
+    assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, summary));
+
+    SprinkleEditSession edit = initSprinkleEditSession(summary);
+    setSprinkleEditMax(edit, 0); // HP -> 999
+    setSprinkleEditMax(edit, 2); // Life -> 1
+    setSprinkleEditMax(edit, 4); // Shield -> 5
+
+    // Verify applySprinkleBatchToRaw touches ONLY changed sprinkle u16s, never 0x0100 or other 6 files
+    RawSaveFolder patched;
+    std::string err;
+    assert(applySprinkleBatchToRaw(baseRaw, edit, patched, err));
+    for (int f = 1; f < MIITOPIA_FILE_COUNT; f++) {
+        assert(patched.files[f].bytes == baseRaw.files[f].bytes);
+    }
+    assert(patched.files[0].bytes[COMMON_OFF_SPRINKLE_UNLOCK] == 2u);
+    assert(readU16LE(patched.files[0].bytes, COMMON_OFF_SPRINKLES_START + 0u) == 999u);
+    assert(readU16LE(patched.files[0].bytes, COMMON_OFF_SPRINKLES_START + 2u) == 10u);
+    assert(readU16LE(patched.files[0].bytes, COMMON_OFF_SPRINKLES_START + 4u) == 1u);
+    assert(readU16LE(patched.files[0].bytes, COMMON_OFF_SPRINKLES_START + 6u) == 2u);
+    assert(readU16LE(patched.files[0].bytes, COMMON_OFF_SPRINKLES_START + 8u) == 5u);
+
+    // Commit end-to-end with auto-backup & 7/7 SHA-256 verification
+    bool sessBak = false;
+    std::string sessBakDir;
+    bool createdBak = false;
+    std::string bakName;
+    TxResult tx = commitSprinkleBatchEdit(paths, target, baseRaw, summary, edit,
+                                          sessBak, sessBakDir, createdBak, bakName);
+    assert(tx.ok && tx.verifiedCount == MIITOPIA_FILE_COUNT && createdBak && sessBak);
+
+    RawSaveFolder onDisk;
+    assert(loadRawSaveFromDir(saveDir.c_str(), onDisk));
+    assert(foldersByteEqual(onDisk, patched));
+
+    // JP read-only refusal leaves files untouched
+    MiitopiaSaveSummary jpSum = summary;
+    jpSum.detectedRegion = REGION_JP;
+    jpSum.regionWriteSupported = false;
+    TxResult jpTx = commitSprinkleBatchEdit(paths, target, baseRaw, jpSum, edit,
+                                            sessBak, sessBakDir, createdBak, bakName);
+    assert(!jpTx.ok);
+
+    rmRf(root);
+    printf("[PASS] testM5SprinkleBatchApplyAndCommitEndToEnd\n");
+}
+
+static void testM5GrubNameTableCompletenessAndHardwareAnchors() {
+    for (int i = 0; i < MIITOPIA_GRUB_COUNT; i++) {
+        const char* nm = getGrubName(i);
+        assert(nm != nullptr && nm[0] != '\0');
+        assert(strcmp(nm, "Unknown Grub") != 0);
+        for (const char* p = nm; *p; p++) {
+            assert((unsigned char)(*p) >= 32u && (unsigned char)(*p) <= 126u);
+        }
+    }
+    assert(strcmp(getGrubName(-1), "Unknown Grub") == 0);
+    assert(strcmp(getGrubName(MIITOPIA_GRUB_COUNT), "Unknown Grub") == 0);
+
+    // Hardware spot-check anchors verified from US 3DS Dish.csv + grubmax/grublow diff
+    assert(strcmp(getGrubName(0),   "Slime Jelly") == 0);
+    assert(strcmp(getGrubName(3),   "Golem Steak") == 0);
+    assert(strcmp(getGrubName(4),   "Golem Steak *") == 0);
+    assert(strcmp(getGrubName(6),   "Goblin Ham") == 0);
+    assert(strcmp(getGrubName(9),   "Butterfly Honey") == 0);
+    assert(strcmp(getGrubName(157), "Snurp Radish") == 0);
+    assert(strcmp(getGrubName(158), "Snurp Radish *") == 0);
+    assert(strcmp(getGrubName(159), "Snurp Radish **") == 0);
+    assert(strcmp(getGrubName(195), "Grilled Mahimahi") == 0);
+    printf("[PASS] testM5GrubNameTableCompletenessAndHardwareAnchors\n");
+}
+
+static void testM5GrubBatchFiltersSteppingAndOverCap() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 3u]   = 8u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 158u] = 5u;
+    raw.files[0].bytes[COMMON_OFF_GRUB_START + 195u] = 150u; // pre-existing >99 cap
+
+    MiitopiaSaveSummary summary;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_SD_DIGITAL, summary));
+    GrubEditSession edit = initGrubEditSession(summary);
+    assert(!canConfirmGrubEdit(edit));
+    assert(edit.originalAboveCap[195] && edit.stagedValues[195] == 150u);
+
+    std::vector<int> idxs;
+    buildFilteredGrubIndices(edit, GRUB_FILTER_ALL, idxs);
+    assert((int)idxs.size() == MIITOPIA_GRUB_COUNT);
+    buildFilteredGrubIndices(edit, GRUB_FILTER_OWNED, idxs);
+    assert(idxs.size() == 3u && idxs[0] == 3 && idxs[1] == 158 && idxs[2] == 195);
+    buildFilteredGrubIndices(edit, GRUB_FILTER_MODIFIED, idxs);
+    assert(idxs.empty());
+
+    stepGrubEdit(edit, 6, 1);      // Goblin Ham: 0 -> 1
+    setGrubEditMax(edit, 158);     // Snurp Radish *: 5 -> 99
+    stepGrubEdit(edit, 195, -1);   // Over-cap 150 clamps down to 99
+    assert(edit.stagedValues[195] == MAX_GRUB_QTY);
+    assert(countModifiedGrub(edit) == 3);
+    assert(canConfirmGrubEdit(edit));
+
+    buildFilteredGrubIndices(edit, GRUB_FILTER_MODIFIED, idxs);
+    assert(idxs.size() == 3u && idxs[0] == 6 && idxs[1] == 158 && idxs[2] == 195);
+
+    revertGrubEdit(edit, 195);
+    assert(edit.stagedValues[195] == 150u && !edit.modified[195]);
+    assert(countModifiedGrub(edit) == 2);
+    printf("[PASS] testM5GrubBatchFiltersSteppingAndOverCap\n");
+}
+
+static void testM5GrubBatchApplyAndCommitRoundTrip() {
+    std::string root = makeTempDir("m5_grub");
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/cp_save";
+
+    RawSaveFolder baseRaw = makeSyntheticSave(false);
+    baseRaw.files[0].bytes[COMMON_OFF_GRUB_START + 3u] = 8u;
+    baseRaw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 0u] = 0xAAu;
+    baseRaw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 1u] = 0x55u;
+    assert(writeRawSaveToDir(saveDir, baseRaw));
+
+    SaveSourceInfo target = makeCheckpointSource("M5Grub", saveDir, REGION_US);
+    MiitopiaSaveSummary summary;
+    assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, summary));
+
+    GrubEditSession edit = initGrubEditSession(summary);
+    setGrubEditMax(edit, 3);    // Golem Steak -> 99
+    stepGrubEdit(edit, 159, 5); // Snurp Radish ** -> 5
+
+    bool sessBak = false;
+    std::string sessBakDir;
+    bool createdBak = false;
+    std::string bakName;
+    TxResult tx = commitGrubBatchEdit(paths, target, baseRaw, summary, edit,
+                                      sessBak, sessBakDir, createdBak, bakName);
+    assert(tx.ok && tx.verifiedCount == MIITOPIA_FILE_COUNT && createdBak);
+
+    RawSaveFolder afterWrite;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterWrite));
+    assert(afterWrite.files[0].bytes[COMMON_OFF_GRUB_START + 3u] == 99u);
+    assert(afterWrite.files[0].bytes[COMMON_OFF_GRUB_START + 159u] == 5u);
+    // Catalog bitmask and other 6 files must remain byte-identical
+    assert(afterWrite.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 0u] == 0xAAu);
+    assert(afterWrite.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 1u] == 0x55u);
+    for (int f = 1; f < MIITOPIA_FILE_COUNT; f++) {
+        assert(afterWrite.files[f].bytes == baseRaw.files[f].bytes);
+    }
+
+    // Restore from the auto-created backup and verify exact pre-edit byte identity
+    BackupRecord bakRec;
+    assert(loadBackupManifest(sessBakDir, bakRec));
+    TxResult rest = restoreFromBackup(paths, target, REGION_US, bakRec);
+    assert(rest.ok && rest.verifiedCount == MIITOPIA_FILE_COUNT);
+
+    RawSaveFolder afterRestore;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterRestore));
+    assert(foldersByteEqual(afterRestore, baseRaw));
+
+    rmRf(root);
+    printf("[PASS] testM5GrubBatchApplyAndCommitRoundTrip\n");
 }
 
 int main() {
@@ -1638,6 +1852,11 @@ int main() {
     testRecoveryEdgeCasesAndAtomicSwapSafety();
     testUiListNavAndTouchHitTesting();
     testM5AConsumablesReadOnlyParsingAndInspectLog();
+    testM5SprinkleBatchSteppingCapsAndOverCap();
+    testM5SprinkleBatchApplyAndCommitEndToEnd();
+    testM5GrubNameTableCompletenessAndHardwareAnchors();
+    testM5GrubBatchFiltersSteppingAndOverCap();
+    testM5GrubBatchApplyAndCommitRoundTrip();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

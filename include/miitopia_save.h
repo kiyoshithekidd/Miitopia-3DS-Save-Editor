@@ -200,3 +200,65 @@ bool applyResourceEditToRaw(const RawSaveFolder& srcRaw,
                             u32 newValue,
                             RawSaveFolder& outNewRaw,
                             std::string& outError);
+
+// --- Milestone 5: Batch Staged Sprinkles & Grub Editors (common.sav only) ---
+
+struct SprinkleMeta {
+    int index;
+    const char* name;
+    u32 offset;
+    u16 maxValue;
+    u16 stepSmall;
+    u16 stepMedium;
+    u16 stepLarge;
+};
+
+struct SprinkleEditSession {
+    u16 originalValues[MIITOPIA_SPRINKLE_COUNT];
+    u16 stagedValues[MIITOPIA_SPRINKLE_COUNT];
+    bool originalAboveCap[MIITOPIA_SPRINKLE_COUNT];
+    bool modified[MIITOPIA_SPRINKLE_COUNT];
+    u8 unlockByteReadOnly;
+};
+
+const SprinkleMeta& getSprinkleMeta(int index);
+SprinkleEditSession initSprinkleEditSession(const MiitopiaSaveSummary& summary);
+void stepSprinkleEdit(SprinkleEditSession& edit, int index, int delta);
+void setSprinkleEditMax(SprinkleEditSession& edit, int index);
+void revertSprinkleEdit(SprinkleEditSession& edit, int index);
+void revertAllSprinkleEdits(SprinkleEditSession& edit);
+int countModifiedSprinkles(const SprinkleEditSession& edit);
+bool canConfirmSprinkleEdit(const SprinkleEditSession& edit);
+bool applySprinkleBatchToRaw(const RawSaveFolder& srcRaw,
+                             const SprinkleEditSession& edit,
+                             RawSaveFolder& outNewRaw,
+                             std::string& outError);
+
+enum GrubFilterMode {
+    GRUB_FILTER_ALL = 0,
+    GRUB_FILTER_OWNED,
+    GRUB_FILTER_MODIFIED
+};
+
+struct GrubEditSession {
+    u8 originalValues[MIITOPIA_GRUB_COUNT];
+    u8 stagedValues[MIITOPIA_GRUB_COUNT];
+    bool originalAboveCap[MIITOPIA_GRUB_COUNT];
+    bool modified[MIITOPIA_GRUB_COUNT];
+};
+
+const char* getGrubFilterLabel(GrubFilterMode mode);
+GrubEditSession initGrubEditSession(const MiitopiaSaveSummary& summary);
+void stepGrubEdit(GrubEditSession& edit, int slotIndex, int delta);
+void setGrubEditMax(GrubEditSession& edit, int slotIndex);
+void revertGrubEdit(GrubEditSession& edit, int slotIndex);
+void revertAllGrubEdits(GrubEditSession& edit);
+int countModifiedGrub(const GrubEditSession& edit);
+bool canConfirmGrubEdit(const GrubEditSession& edit);
+void buildFilteredGrubIndices(const GrubEditSession& edit,
+                              GrubFilterMode mode,
+                              std::vector<int>& outIndices);
+bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
+                         const GrubEditSession& edit,
+                         RawSaveFolder& outNewRaw,
+                         std::string& outError);

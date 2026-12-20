@@ -119,6 +119,26 @@ TxResult commitSingleResourceEdit(const MtseStoragePaths& paths,
                                   bool& outCreatedNewBackup,
                                   std::string& outBackupFolderName);
 
+TxResult commitSprinkleBatchEdit(const MtseStoragePaths& paths,
+                                 const SaveSourceInfo& target,
+                                 const RawSaveFolder& currentRaw,
+                                 const MiitopiaSaveSummary& currentSummary,
+                                 const SprinkleEditSession& edit,
+                                 bool& inOutSessionBackedUp,
+                                 std::string& inOutSessionBackupDir,
+                                 bool& outCreatedNewBackup,
+                                 std::string& outBackupFolderName);
+
+TxResult commitGrubBatchEdit(const MtseStoragePaths& paths,
+                             const SaveSourceInfo& target,
+                             const RawSaveFolder& currentRaw,
+                             const MiitopiaSaveSummary& currentSummary,
+                             const GrubEditSession& edit,
+                             bool& inOutSessionBackedUp,
+                             std::string& inOutSessionBackupDir,
+                             bool& outCreatedNewBackup,
+                             std::string& outBackupFolderName);
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,
