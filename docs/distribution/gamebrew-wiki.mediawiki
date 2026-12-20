@@ -1,0 +1,65 @@
+{{Infobox homebrew
+| title = Miitopia 3DS Save Editor
+| image = <!-- Upload 256x128 banner.png or 3DS screenshot and link here -->
+| type = Save Editors
+| author = kiyoshithekidd
+| version = 1.0.0
+| license = MIT
+| source = https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor
+| download = https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/releases
+| website = https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor
+| universaldb = <!-- Add Universal-DB link after PR is merged -->
+}}
+
+'''Miitopia 3DS Save Editor''' is a safety-first, on-device save editor for ''Miitopia'' on the '''Nintendo 3DS''' (not Nintendo Switch). It lets you inspect your save and edit core resources directly on the 3DS without exporting to a PC, with automatic whole-folder SHA-256 backups and in-app restore.
+
+== Features ==
+* '''Multi-source save discovery''': Detects Cartridge, SD Digital (`00040000001B4E00` US, `00040000001B4F00` EU, `0004000000178800` JP), Checkpoint exported folders (`sdmc:/3ds/Checkpoint/saves/`), and `sdmc:/3ds/mtse/test_save/`.
+* '''4-gate save validation''': Verifies all 7 Miitopia save files (`common.sav`, `hero.sav`, `quest.sav`, `cottage.sav`, `event_flag`, `map_flag`, `stage_flag`) including IEEE CRC32 flag checks and region layout verification. Refuses unidentified or mismatched saves rather than guessing.
+* '''Automatic whole-folder backups & in-app restore''': Creates a timestamped, SHA-256-verified backup of all 7 files in `sdmc:/3ds/mtse/backups/` before the first write of a session. Restore any verified backup directly inside the app.
+* '''Transactional writes & crash recovery''': Uses a `pending_tx.txt` journal and verifies 7/7 SHA-256 hashes after every write. If power is lost mid-write, Startup Recovery opens automatically on next launch.
+* '''Staged resource editing (v1.0.0)''':
+** Gold (`0`–`999,999`)
+** Game Tickets (`0`–`999`)
+** HP Bananas (`0`–`999`)
+** MP Candies (`0`–`999`)
+** Read-only Party Summary (10 Mii slots: name, class, level) and 7-file inspection log (`sdmc:/3ds/mtse/inspect_log.txt`).
+* '''Note on JP saves''': Japanese saves open read-only in v1.0.0 until verified on real JP hardware.
+
+== Installation ==
+Available in 3DSX and CIA formats from the [https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor/releases GitHub Releases] page:
+* '''3DSX''': Copy `Miitopia_3DS_SaveEditor.3dsx` to `sdmc:/3ds/` and launch via the Homebrew Launcher.
+* '''CIA''': Copy `Miitopia_3DS_SaveEditor.cia` to `sdmc:/cias/` and install with FBI (`UniqueId: 0xf8c31`, `CTR-P-MTSE`).
+
+== Controls ==
+* '''D-Pad Up/Down''' - Navigate menus / medium step in resource editor
+* '''D-Pad Left/Right''' - Small step in resource editor (hold to auto-repeat)
+* '''L / R''' - Large step in resource editor
+* '''A''' - Select / Review `Current -> New` Confirm card / Confirm Save
+* '''B''' - Back / Cancel (leaves save untouched; creates no backup)
+* '''X''' - Set to verified game maximum (in resource editor)
+* '''Y''' - Revert to original value (in resource editor)
+* '''Touchscreen''' - Bottom-screen action buttons
+* '''Start''' - Exit
+
+== Screenshots ==
+<!-- Replace with uploaded 3DS screenshots from Rosalina -->
+<gallery>
+<!-- File:Mtse_summary.png|Summary Screen -->
+<!-- File:Mtse_edit.png|Resource Editor -->
+<!-- File:Mtse_confirm.png|Confirm Edit Card -->
+<!-- File:Mtse_backup.png|Backup Browser -->
+</gallery>
+
+== Changelog ==
+'''v1.0.0'''
+* Initial Nintendo 3DS release (`.3dsx` and `.cia`).
+* Multi-source save discovery, 4-gate 7-file validation, automatic whole-folder SHA-256 backups, in-app restore, startup crash recovery, and staged Gold / Game Tickets / HP Bananas / MP Candies editing.
+* Original cut-paper storybook UI and HOME Menu icon/banner/jingle.
+
+== Credits ==
+* Save structure offsets, file headers, job IDs, and EXP table learned from [https://github.com/Brionjv/Miitopia-Save-Editor Brionjv's Miitopia Save Editor] (MIT License).
+* On-device shell and safety patterns build on [https://github.com/kiyoshithekidd/TomodachiLife_3DS_SaveEditior Tomodachi Life 3DS Save Editor].
+
+== External links ==
+* GitHub - https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor

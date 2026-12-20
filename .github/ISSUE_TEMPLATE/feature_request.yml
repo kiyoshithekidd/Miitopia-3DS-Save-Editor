@@ -1,0 +1,37 @@
+name: Feature Request
+description: Suggest a new safe editing feature or UI improvement for Miitopia 3DS Save Editor
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: This editor is for **Nintendo 3DS *Miitopia* only** (not Nintendo Switch).
+        Features are prioritized by save safety — edits must never risk desyncing the 7-file save folder.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to edit or improve?
+      description: Describe the in-game task or workflow this would help with.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: region
+    attributes:
+      label: Your Game Region
+      options:
+        - "US (00040000001B4E00)"
+        - "EU (00040000001B4F00)"
+        - "JP (0004000000178800)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context
+      description: Any details, save-structure notes, or UI ideas.
+    validations:
+      required: false

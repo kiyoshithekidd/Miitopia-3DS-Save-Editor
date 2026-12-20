@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting & Save Recovery Guide
+    url: https://github.com/kiyoshithekidd/Miitopia-3DS-Save-Editor#troubleshooting--bug-reports
+    about: Check inspect_log.txt instructions and backup restore steps before opening an issue.
