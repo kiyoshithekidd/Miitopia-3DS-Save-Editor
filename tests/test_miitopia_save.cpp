@@ -1650,7 +1650,8 @@ static void testM5SprinkleBatchSteppingCapsAndOverCap() {
 }
 
 static void testM5SprinkleBatchApplyAndCommitEndToEnd() {
-    std::string root = makeTempDir("m5_sprinkle");
+    std::string root = "/tmp/mtse_test_m5_sprinkle_" + std::to_string((long)getpid());
+    rmRf(root);
     MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
     std::string saveDir = root + "/cp_save";
 
@@ -1661,9 +1662,10 @@ static void testM5SprinkleBatchApplyAndCommitEndToEnd() {
     writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 6u, 2u);
     writeU16LE(baseRaw.files[0].bytes, COMMON_OFF_SPRINKLES_START + 8u, 3u);
     baseRaw.files[0].bytes[COMMON_OFF_SPRINKLE_UNLOCK] = 2u;
-    assert(writeRawSaveToDir(saveDir, baseRaw));
+    writeSaveFolderToDisk(saveDir, baseRaw);
 
-    SaveSourceInfo target = makeCheckpointSource("M5Sprinkle", saveDir, REGION_US);
+    SaveSourceInfo target = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                           "Checkpoint (US)", "M5Sprinkle", saveDir);
     MiitopiaSaveSummary summary;
     assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, summary));
 
@@ -1773,7 +1775,8 @@ static void testM5GrubBatchFiltersSteppingAndOverCap() {
 }
 
 static void testM5GrubBatchApplyAndCommitRoundTrip() {
-    std::string root = makeTempDir("m5_grub");
+    std::string root = "/tmp/mtse_test_m5_grub_" + std::to_string((long)getpid());
+    rmRf(root);
     MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
     std::string saveDir = root + "/cp_save";
 
@@ -1781,9 +1784,10 @@ static void testM5GrubBatchApplyAndCommitRoundTrip() {
     baseRaw.files[0].bytes[COMMON_OFF_GRUB_START + 3u] = 8u;
     baseRaw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 0u] = 0xAAu;
     baseRaw.files[0].bytes[COMMON_OFF_GRUB_CATALOG + 1u] = 0x55u;
-    assert(writeRawSaveToDir(saveDir, baseRaw));
+    writeSaveFolderToDisk(saveDir, baseRaw);
 
-    SaveSourceInfo target = makeCheckpointSource("M5Grub", saveDir, REGION_US);
+    SaveSourceInfo target = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                           "Checkpoint (US)", "M5Grub", saveDir);
     MiitopiaSaveSummary summary;
     assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, summary));
 
