@@ -1828,6 +1828,257 @@ static void testM5GrubBatchApplyAndCommitRoundTrip() {
     printf("[PASS] testM5GrubBatchApplyAndCommitRoundTrip\n");
 }
 
+static void testM6aUtf8ToUtf16leRoundTripAndClamping() {
+    u8 buf[HERO_NAME_MAX_CHARS * 2u];
+    char out[40];
+
+    // ASCII round-trip + zero-padding remainder
+    memset(buf, 0xFF, sizeof(buf));
+    size_t n = utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, "Yoshi");
+    assert(n == 5);
+    for (size_t i = 10; i < sizeof(buf); i++) {
+        assert(buf[i] == 0);
+    }
+    utf16leToUtf8(out, sizeof(out), buf, HERO_NAME_MAX_CHARS);
+    assert(strcmp(out, "Yoshi") == 0);
+
+    // Accented + 3-byte Japanese round-trip
+    n = utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, "Caf\xC3\xA9\xE3\x83\x9F");
+    assert(n == 5);
+    utf16leToUtf8(out, sizeof(out), buf, HERO_NAME_MAX_CHARS);
+    assert(strcmp(out, "Caf\xC3\xA9\xE3\x83\x9F") == 0);
+
+    // Clamping at 10 chars
+    n = utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, "1234567890ABCDEF");
+    assert(n == HERO_NAME_MAX_CHARS);
+    utf16leToUtf8(out, sizeof(out), buf, HERO_NAME_MAX_CHARS);
+    assert(strcmp(out, "1234567890") == 0);
+
+    // Non-BMP 4-byte emoji skipped cleanly
+    n = utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, "Hi\xF0\x9F\x98\x80!");
+    assert(n == 3);
+    utf16leToUtf8(out, sizeof(out), buf, HERO_NAME_MAX_CHARS);
+    assert(strcmp(out, "Hi!") == 0);
+
+    // Empty string writes 0 code units and zeroes buffer
+    memset(buf, 0xAA, sizeof(buf));
+    assert(utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, "") == 0);
+    for (size_t i = 0; i < sizeof(buf); i++) assert(buf[i] == 0);
+
+    printf("[PASS] testM6aUtf8ToUtf16leRoundTripAndClamping\n");
+}
+
+static void testM6aFoodExpTableAndLevelThresholds() {
+    assert(foodBonusToExp(0) == 0u);
+    assert(foodBonusToExp(1) == 30u);
+    assert(foodBonusToExp(10) == 300u);
+    assert(foodBonusToExp(20) == 700u);
+    assert(foodBonusToExp(30) == 1300u);
+    assert(foodBonusToExp(40) == 2100u);
+    assert(foodBonusToExp(99) == 8000u);
+    assert(foodBonusToExp(255) == 8000u);
+
+    assert(foodExpToBonus(0u) == 0u);
+    assert(foodExpToBonus(29u) == 0u);
+    assert(foodExpToBonus(30u) == 1u);
+    assert(foodExpToBonus(2142u) == 40u);
+    assert(foodExpToBonus(7999u) == 98u);
+    assert(foodExpToBonus(8000u) == 99u);
+    assert(foodExpToBonus(99999u) == 99u);
+
+    for (u8 b = 0; b <= MAX_FOOD_BONUS; b++) {
+        assert(foodExpToBonus(foodBonusToExp(b)) == b);
+    }
+
+    assert(levelToExp(0) == 0u);
+    assert(levelToExp(1) == 0u);
+    assert(levelToExp(50) == MIITOPIA_MAX_EXP);
+    assert(levelToExp(99) == MIITOPIA_MAX_EXP);
+    for (u8 lv = 1; lv <= MAX_HERO_LEVEL; lv++) {
+        assert(expToLevel(levelToExp(lv)) == lv);
+    }
+
+    for (u8 p = 0; p < (u8)MIITOPIA_PERSONALITY_COUNT; p++) {
+        assert(strcmp(getPersonalityName(p), "Unknown") != 0);
+    }
+    assert(strcmp(getPersonalityName(7), "Unknown") == 0);
+
+    printf("[PASS] testM6aFoodExpTableAndLevelThresholds\n");
+}
+
+static void testM6aHeroEditSessionStagingRevertAndTravelerGuard() {
+    RawSaveFolder raw = makeSyntheticSave(false);
+    // Slot 0: Pop Star (M) jobId=4, partial EXP=2087 (Lv 8), Pers=2 (Laid-back),
+    // Food HP=2142 (+40 with +42 partial), MP=300 (+10)
+    raw.files[1].bytes[HERO_OFF_WEST_PERSONALITY] = 2u;
+    raw.files[1].bytes[HERO_OFF_WEST_JOB] = 4u;
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_EXP + 4u * 4u, 2087u);
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_FOOD + 0u * 4u, 2142u);
+    writeU32LE(raw.files[1].bytes, HERO_OFF_WEST_FOOD + 1u * 4u, 300u);
+
+    // Slot 1: Traveler (0xFF)
+    const u32 s1 = HERO_STRIDE_WEST;
+    raw.files[1].bytes[s1 + HERO_OFF_WEST_JOB] = 0xFFu;
+    raw.files[1].bytes[s1 + 0x08u] = 0x11u; // non-zero CFSD so slot is occupied
+
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(raw, REGION_US, SOURCE_CHECKPOINT, sum));
+    assert(sum.party[0].personalityId == 2u);
+    assert(strcmp(sum.party[0].personalityName, "Laid-back") == 0);
+    assert(sum.party[0].level == 8u);
+    assert(sum.party[0].foodBonus[0] == 40u);
+    assert(sum.party[0].foodBonus[1] == 10u);
+
+    HeroMiiEditSession edit = initHeroMiiEditSession(0, sum);
+    assert(edit.levelEditable);
+    assert(!canConfirmHeroEdit(edit));
+
+    // Empty name rejected; valid name accepted; empty war cry accepted (different from "Let us go!")
+    assert(!setHeroEditName(edit, ""));
+    assert(setHeroEditName(edit, "HeroMax"));
+    assert(edit.nameModified);
+    setHeroEditWarCry(edit, "Charge!");
+    assert(edit.warCryModified);
+    setHeroEditWarCry(edit, "");
+    assert(edit.warCryModified);
+    setHeroEditWarCry(edit, "Let us go!");
+    assert(!edit.warCryModified); // matches original war cry
+
+    // Personality wraps 0..6
+    stepHeroEditPersonality(edit, -3); // 2 -> 6 (Cautious)
+    assert(edit.stagedPersonality == 6u && edit.personalityModified);
+    stepHeroEditPersonality(edit, 1);  // 6 -> 0 (Kind)
+    assert(edit.stagedPersonality == 0u);
+
+    // Level stepping and revert restores exact partial EXP (2087)
+    stepHeroEditLevel(edit, 10);
+    assert(edit.stagedLevel == 18u && edit.stagedActiveExp == levelToExp(18u) && edit.levelModified);
+    stepHeroEditLevel(edit, -10);
+    assert(edit.stagedLevel == 8u && edit.stagedActiveExp == 2087u && !edit.levelModified);
+    setHeroEditLevelMax(edit);
+    assert(edit.stagedLevel == 50u && edit.stagedActiveExp == MIITOPIA_MAX_EXP && edit.levelModified);
+
+    // Food bonus stepping and revert restores exact partial Food EXP (2142)
+    stepHeroEditFoodBonus(edit, 0, 5);
+    assert(edit.stagedFoodBonus[0] == 45u && edit.stagedFoodExp[0] == 2600u && edit.foodModified[0]);
+    stepHeroEditFoodBonus(edit, 0, -5);
+    assert(edit.stagedFoodBonus[0] == 40u && edit.stagedFoodExp[0] == 2142u && !edit.foodModified[0]);
+    setHeroEditFoodBonusMax(edit, 1);
+    assert(edit.stagedFoodBonus[1] == 99u && edit.stagedFoodExp[1] == 8000u && edit.foodModified[1]);
+
+    assert(countModifiedHeroFields(edit) == 4); // Name, Pers, Level, Food MP
+    assert(canConfirmHeroEdit(edit));
+
+    revertAllHeroEdits(edit);
+    assert(countModifiedHeroFields(edit) == 0);
+    assert(!canConfirmHeroEdit(edit));
+    assert(edit.stagedActiveExp == 2087u);
+    assert(edit.stagedFoodExp[0] == 2142u);
+
+    // Traveler slot must disable level editing
+    HeroMiiEditSession trav = initHeroMiiEditSession(1, sum);
+    assert(!trav.levelEditable);
+    stepHeroEditLevel(trav, 5);
+    setHeroEditLevelMax(trav);
+    assert(!trav.levelModified);
+
+    printf("[PASS] testM6aHeroEditSessionStagingRevertAndTravelerGuard\n");
+}
+
+static void testM6aCommitHeroMiiEditEndToEndAndJpRefusal() {
+    std::string root = "/tmp/mtse_test_m6a_commit_" + std::to_string((long)getpid());
+    rmRf(root);
+    MtseStoragePaths paths = makeMtsePaths(root + "/mtse");
+    std::string saveDir = root + "/us_save";
+
+    RawSaveFolder baseRaw = makeSyntheticSave(false);
+    // Stamp recognizable CFSD bytes in slot 0 (+0x08..+0x67) and partial food EXP on HP
+    for (u32 b = 0; b < 0x60u; b++) {
+        baseRaw.files[1].bytes[0x08u + b] = (u8)(0x30u + (b & 0x3Fu));
+    }
+    baseRaw.files[1].bytes[HERO_OFF_WEST_PERSONALITY] = 1u; // Energetic
+    baseRaw.files[1].bytes[HERO_OFF_WEST_JOB] = 4u;         // Pop Star (M)
+    writeU32LE(baseRaw.files[1].bytes, HERO_OFF_WEST_EXP + 4u * 4u, 2087u);
+    writeU32LE(baseRaw.files[1].bytes, HERO_OFF_WEST_FOOD + 0u * 4u, 2142u); // untouched HP
+    writeU32LE(baseRaw.files[1].bytes, HERO_OFF_WEST_FOOD + 2u * 4u, 150u);  // Attack +5 -> will edit to +50
+    writeSaveFolderToDisk(saveDir, baseRaw);
+
+    SaveSourceInfo target = makeDiskSource(SOURCE_CHECKPOINT, REGION_US,
+                                           "Checkpoint (US)", "M6a", saveDir);
+    MiitopiaSaveSummary sum;
+    assert(validateAndParseSave(baseRaw, REGION_US, SOURCE_CHECKPOINT, sum));
+
+    HeroMiiEditSession edit = initHeroMiiEditSession(0, sum);
+    assert(setHeroEditName(edit, "Yoshi"));
+    setHeroEditWarCry(edit, "Let's go!");
+    stepHeroEditPersonality(edit, 2); // 1 -> 3 (Cool)
+    stepHeroEditLevel(edit, 12);      // 8 -> 20
+    stepHeroEditFoodBonus(edit, 2, 45); // Attack +5 -> +50 (3100 EXP)
+
+    bool sessBak = false;
+    std::string sessBakDir;
+    bool createdBak = false;
+    std::string bakName;
+    TxResult tx = commitHeroMiiEdit(paths, target, baseRaw, sum, edit,
+                                    sessBak, sessBakDir, createdBak, bakName);
+    assert(tx.ok && tx.verifiedCount == MIITOPIA_FILE_COUNT && createdBak);
+
+    RawSaveFolder afterWrite;
+    MiitopiaSaveSummary afterSum;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterWrite));
+    assert(validateAndParseSave(afterWrite, REGION_US, SOURCE_CHECKPOINT, afterSum));
+    assert(strcmp(afterSum.party[0].nameUtf8, "Yoshi") == 0);
+    assert(strcmp(afterSum.party[0].warCryUtf8, "Let's go!") == 0);
+    assert(afterSum.party[0].personalityId == 3u);
+    assert(afterSum.party[0].level == 20u);
+    assert(afterSum.party[0].activeExp == levelToExp(20u));
+    assert(afterSum.party[0].foodBonus[2] == 50u);
+    assert(afterSum.party[0].foodExp[2] == 3100u);
+
+    // Untouched HP food EXP (2142), CFSD block (+0x08..+0x67), and all other 6 files must be byte-identical
+    assert(afterSum.party[0].foodExp[0] == 2142u);
+    assert(memcmp(&afterWrite.files[1].bytes[0x08u], &baseRaw.files[1].bytes[0x08u], 0x60u) == 0);
+    for (int f = 0; f < MIITOPIA_FILE_COUNT; f++) {
+        if (f == 1) continue;
+        assert(afterWrite.files[f].bytes == baseRaw.files[f].bytes);
+    }
+
+    // Restore from auto-created backup -> exact byte identity
+    BackupRecord bakRec;
+    assert(loadBackupManifest(sessBakDir, bakRec));
+    TxResult rest = restoreFromBackup(paths, target, REGION_US, bakRec);
+    assert(rest.ok && rest.verifiedCount == MIITOPIA_FILE_COUNT);
+    RawSaveFolder afterRestore;
+    assert(loadRawSaveFromDir(saveDir.c_str(), afterRestore));
+    assert(foldersByteEqual(afterRestore, baseRaw));
+
+    // JP save must be refused with zero side effects
+    std::string jpDir = root + "/jp_save";
+    MtseStoragePaths jpPaths = makeMtsePaths(root + "/mtse_jp");
+    RawSaveFolder jpRaw = makeSyntheticSave(true);
+    writeSaveFolderToDisk(jpDir, jpRaw);
+    SaveSourceInfo jpSrc = makeDiskSource(SOURCE_CHECKPOINT, REGION_JP,
+                                          "Checkpoint (JP)", "jp", jpDir);
+    MiitopiaSaveSummary jpSum;
+    assert(validateAndParseSave(jpRaw, REGION_JP, SOURCE_CHECKPOINT, jpSum));
+    assert(!jpSum.regionWriteSupported);
+    HeroMiiEditSession jpEdit = initHeroMiiEditSession(0, jpSum);
+    setHeroEditName(jpEdit, "Blocked");
+    bool jpBak = false;
+    std::string jpBakDir;
+    bool jpCreated = false;
+    std::string jpBakName;
+    TxResult jpTx = commitHeroMiiEdit(jpPaths, jpSrc, jpRaw, jpSum, jpEdit,
+                                      jpBak, jpBakDir, jpCreated, jpBakName);
+    assert(!jpTx.ok && !jpCreated);
+    RawSaveFolder jpAfter;
+    assert(loadRawSaveFromDir(jpDir.c_str(), jpAfter));
+    assert(foldersByteEqual(jpAfter, jpRaw));
+
+    rmRf(root);
+    printf("[PASS] testM6aCommitHeroMiiEditEndToEndAndJpRefusal\n");
+}
+
 int main() {
     testValidWestSaveAndParty();
     testValidJpSaveReadOnly();
@@ -1861,6 +2112,10 @@ int main() {
     testM5GrubNameTableCompletenessAndHardwareAnchors();
     testM5GrubBatchFiltersSteppingAndOverCap();
     testM5GrubBatchApplyAndCommitRoundTrip();
+    testM6aUtf8ToUtf16leRoundTripAndClamping();
+    testM6aFoodExpTableAndLevelThresholds();
+    testM6aHeroEditSessionStagingRevertAndTravelerGuard();
+    testM6aCommitHeroMiiEditEndToEndAndJpRefusal();
     printf("All Miitopia host unit tests passed!\n");
     return 0;
 }

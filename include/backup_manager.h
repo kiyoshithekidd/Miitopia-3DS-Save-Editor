@@ -139,6 +139,16 @@ TxResult commitGrubBatchEdit(const MtseStoragePaths& paths,
                              bool& outCreatedNewBackup,
                              std::string& outBackupFolderName);
 
+TxResult commitHeroMiiEdit(const MtseStoragePaths& paths,
+                           const SaveSourceInfo& target,
+                           const RawSaveFolder& currentRaw,
+                           const MiitopiaSaveSummary& currentSummary,
+                           const HeroMiiEditSession& edit,
+                           bool& inOutSessionBackedUp,
+                           std::string& inOutSessionBackupDir,
+                           bool& outCreatedNewBackup,
+                           std::string& outBackupFolderName);
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,

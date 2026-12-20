@@ -848,6 +848,57 @@ TxResult commitGrubBatchEdit(const MtseStoragePaths& paths,
                                        outCreatedNewBackup, outBackupFolderName);
 }
 
+TxResult commitHeroMiiEdit(const MtseStoragePaths& paths,
+                           const SaveSourceInfo& target,
+                           const RawSaveFolder& currentRaw,
+                           const MiitopiaSaveSummary& currentSummary,
+                           const HeroMiiEditSession& edit,
+                           bool& inOutSessionBackedUp,
+                           std::string& inOutSessionBackupDir,
+                           bool& outCreatedNewBackup,
+                           std::string& outBackupFolderName) {
+    TxResult res;
+    outCreatedNewBackup = false;
+    outBackupFolderName.clear();
+
+    if (!currentSummary.valid) {
+        snprintf(res.message, sizeof(res.message), "Aborted: current save is not valid.");
+        return res;
+    }
+    if (!currentSummary.regionWriteSupported) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: %s saves are read-only.",
+                 getRegionCode(currentSummary.detectedRegion));
+        return res;
+    }
+
+    RawSaveFolder newRaw;
+    std::string patchErr;
+    if (!applyHeroMiiEditToRaw(currentRaw, edit, newRaw, patchErr)) {
+        snprintf(res.message, sizeof(res.message), "Aborted: %.140s", patchErr.c_str());
+        return res;
+    }
+
+    bool hadSessionBackup = inOutSessionBackedUp && !inOutSessionBackupDir.empty();
+    std::string prevDir = inOutSessionBackupDir;
+    BackupRecord bakRec;
+    std::string bakErr;
+    if (!ensureSessionBackup(paths, target, currentRaw, currentSummary,
+                             inOutSessionBackedUp, inOutSessionBackupDir,
+                             bakRec, bakErr)) {
+        snprintf(res.message, sizeof(res.message),
+                 "Aborted: backup failed (%.120s).", bakErr.c_str());
+        return res;
+    }
+
+    outCreatedNewBackup = (!hadSessionBackup || prevDir != bakRec.fullPath);
+    outBackupFolderName = bakRec.folderName;
+
+    // singleFileIndex = 1 -> MIITOPIA_SAVE_FILES[1] ("hero.sav")
+    return executeTransactionalSaveWrite(paths, target, currentRaw, newRaw,
+                                         inOutSessionBackupDir, "HERO_EDIT", 1);
+}
+
 TxResult restoreFromBackup(const MtseStoragePaths& paths,
                            const SaveSourceInfo& target,
                            SaveRegion targetRegion,

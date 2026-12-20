@@ -36,6 +36,21 @@ static const u32 MIITOPIA_LEVEL_EXP[50] = {
     2044530u, 2232090u, 2448870u, 2698120u, 2983350u
 };
 
+// 100-entry cumulative Food EXP table for stat bonus +0..+99.
+// Extracted directly from Miitopia 3DS RomFS (cmn/param/dish.sarc -> DishLevel.csv).
+static const u32 MIITOPIA_FOOD_EXP[100] = {
+    0u,    30u,   60u,   90u,   120u,  150u,  180u,  210u,  240u,  270u,
+    300u,  340u,  380u,  420u,  460u,  500u,  540u,  580u,  620u,  660u,
+    700u,  760u,  820u,  880u,  940u,  1000u, 1060u, 1120u, 1180u, 1240u,
+    1300u, 1380u, 1460u, 1540u, 1620u, 1700u, 1780u, 1860u, 1940u, 2020u,
+    2100u, 2200u, 2300u, 2400u, 2500u, 2600u, 2700u, 2800u, 2900u, 3000u,
+    3100u, 3200u, 3300u, 3400u, 3500u, 3600u, 3700u, 3800u, 3900u, 4000u,
+    4100u, 4200u, 4300u, 4400u, 4500u, 4600u, 4700u, 4800u, 4900u, 5000u,
+    5100u, 5200u, 5300u, 5400u, 5500u, 5600u, 5700u, 5800u, 5900u, 6000u,
+    6100u, 6200u, 6300u, 6400u, 6500u, 6600u, 6700u, 6800u, 6900u, 7000u,
+    7100u, 7200u, 7300u, 7400u, 7500u, 7600u, 7700u, 7800u, 7900u, 8000u
+};
+
 RawSaveFolder::RawSaveFolder() {
     for (int i = 0; i < MIITOPIA_FILE_COUNT; i++) {
         files[i].present = false;
@@ -67,6 +82,43 @@ void utf16leToUtf8(char* outUtf8, size_t maxOutBytes, const u8* inBytes, size_t 
         }
     }
     outUtf8[pos] = '\0';
+}
+
+size_t utf8ToUtf16le(u8* outBytes, size_t maxCodeUnits, const char* inUtf8) {
+    if (!outBytes || maxCodeUnits == 0) return 0;
+    memset(outBytes, 0, maxCodeUnits * 2u);
+    if (!inUtf8) return 0;
+
+    size_t written = 0;
+    const u8* p = (const u8*)inUtf8;
+    while (*p != 0 && written < maxCodeUnits) {
+        u32 cp = 0;
+        if ((*p & 0x80u) == 0) {
+            cp = *p++;
+        } else if ((*p & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
+            cp = ((u32)(p[0] & 0x1Fu) << 6) | (u32)(p[1] & 0x3Fu);
+            p += 2;
+        } else if ((*p & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+            cp = ((u32)(p[0] & 0x0Fu) << 12) | ((u32)(p[1] & 0x3Fu) << 6) | (u32)(p[2] & 0x3Fu);
+            p += 3;
+        } else if ((*p & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u &&
+                   (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
+            // Non-BMP codepoint (e.g. emoji): skip rather than emit broken surrogates
+            p += 4;
+            continue;
+        } else {
+            // Invalid UTF-8 byte: skip
+            p++;
+            continue;
+        }
+        if (cp == 0 || cp > 0xFFFFu) continue;
+        // Skip UTF-16 surrogate range
+        if (cp >= 0xD800u && cp <= 0xDFFFu) continue;
+        outBytes[written * 2u + 0u] = (u8)(cp & 0xFFu);
+        outBytes[written * 2u + 1u] = (u8)((cp >> 8) & 0xFFu);
+        written++;
+    }
+    return written;
 }
 
 u16 readU16LE(const std::vector<u8>& buf, size_t offset) {
@@ -139,6 +191,33 @@ const char* getJobName(u8 jobId) {
     return "Unknown";
 }
 
+const char* getPersonalityName(u8 personalityId) {
+    static const char* const PERSONALITIES[MIITOPIA_PERSONALITY_COUNT] = {
+        "Kind",
+        "Energetic",
+        "Laid-back",
+        "Cool",
+        "Stubborn",
+        "Airheaded",
+        "Cautious"
+    };
+    if (personalityId < (u8)MIITOPIA_PERSONALITY_COUNT) return PERSONALITIES[personalityId];
+    return "Unknown";
+}
+
+const char* getFoodStatName(int statIndex) {
+    static const char* const STATS[MIITOPIA_FOOD_STAT_COUNT] = {
+        "HP",
+        "MP",
+        "Attack",
+        "Defense",
+        "Magic",
+        "Speed"
+    };
+    if (statIndex >= 0 && statIndex < MIITOPIA_FOOD_STAT_COUNT) return STATS[statIndex];
+    return "Stat";
+}
+
 int jobIdToExpIndex(u8 jobId) {
     if (jobId > 14) return -1;
     // Pop Star (M)=4 and Pop Star (F)=5 share the Pop Star EXP slot (index 4).
@@ -156,6 +235,29 @@ u8 expToLevel(u32 exp) {
         }
     }
     return level;
+}
+
+u32 levelToExp(u8 level) {
+    if (level < 1u) level = 1u;
+    if (level > MAX_HERO_LEVEL) level = MAX_HERO_LEVEL;
+    return MIITOPIA_LEVEL_EXP[level - 1u];
+}
+
+u8 foodExpToBonus(u32 foodExp) {
+    u8 bonus = 0;
+    for (int i = 0; i < 100; i++) {
+        if (foodExp >= MIITOPIA_FOOD_EXP[i]) {
+            bonus = (u8)i;
+        } else {
+            break;
+        }
+    }
+    return bonus;
+}
+
+u32 foodBonusToExp(u8 bonus) {
+    if (bonus > MAX_FOOD_BONUS) bonus = MAX_FOOD_BONUS;
+    return MIITOPIA_FOOD_EXP[bonus];
 }
 
 void formatUintWithCommas(u32 val, char* out, size_t outSize) {
@@ -189,6 +291,8 @@ static void resetSummary(MiitopiaSaveSummary& out) {
     out.detectedRegion = REGION_UNKNOWN;
     for (int i = 0; i < MIITOPIA_PARTY_SLOTS; i++) {
         out.party[i].slotIndex = i;
+        out.party[i].personalityId = 0;
+        out.party[i].personalityName = getPersonalityName(0);
         out.party[i].jobId = 0xFFu;
         out.party[i].jobName = "Traveler";
     }
@@ -233,18 +337,53 @@ static bool tryParseHeroLayout(const std::vector<u8>& heroBytes,
         p.cfsdTailBytes[0] = heroBytes[slotBase + 0x5Eu];
         p.cfsdTailBytes[1] = heroBytes[slotBase + 0x5Fu];
 
-        utf16leToUtf8(p.nameUtf8, sizeof(p.nameUtf8), &heroBytes[nameOff], 10);
+        utf16leToUtf8(p.nameUtf8, sizeof(p.nameUtf8), &heroBytes[nameOff], HERO_NAME_MAX_CHARS);
         if (p.nameUtf8[0] != '\0') {
             outNamedCount++;
+        }
+
+        if (!isJp) {
+            u32 warCryOff = HERO_OFF_WEST_WARCRY + (u32)s * stride;
+            u32 persOff   = HERO_OFF_WEST_PERSONALITY + (u32)s * stride;
+            u32 foodBase  = HERO_OFF_WEST_FOOD + (u32)s * stride;
+            u32 relBase   = HERO_OFF_WEST_REL + (u32)s * stride;
+
+            if (warCryOff + HERO_WARCRY_MAX_CHARS * 2u <= heroBytes.size()) {
+                utf16leToUtf8(p.warCryUtf8, sizeof(p.warCryUtf8), &heroBytes[warCryOff], HERO_WARCRY_MAX_CHARS);
+            }
+            if (persOff < heroBytes.size()) {
+                p.personalityId = heroBytes[persOff];
+            }
+            p.personalityName = getPersonalityName(p.personalityId);
+
+            if (foodBase + (u32)MIITOPIA_FOOD_STAT_COUNT * 4u <= heroBytes.size()) {
+                for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+                    p.foodExp[f] = readU32LE(heroBytes, foodBase + (u32)f * 4u);
+                    p.foodBonus[f] = foodExpToBonus(p.foodExp[f]);
+                    p.foodAboveCap[f] = (p.foodExp[f] > MAX_FOOD_EXP);
+                }
+            }
+            if (relBase + (u32)MIITOPIA_PARTY_SLOTS * 2u <= heroBytes.size()) {
+                for (int r = 0; r < MIITOPIA_PARTY_SLOTS; r++) {
+                    p.relationshipExp[r] = readU16LE(heroBytes, relBase + (u32)r * 2u);
+                }
+            }
+        } else {
+            p.personalityId = 0;
+            p.personalityName = "JP (RO)";
         }
 
         p.jobId = heroBytes[jobOff];
         p.jobName = getJobName(p.jobId);
         p.occupied = (p.nameUtf8[0] != '\0') || nonZeroMii;
 
+        for (int j = 0; j < 14; j++) {
+            p.jobExp[j] = readU32LE(heroBytes, expBase + (u32)j * 4u);
+        }
+
         int expIdx = jobIdToExpIndex(p.jobId);
         if (expIdx >= 0) {
-            p.activeExp = readU32LE(heroBytes, expBase + (u32)expIdx * 4u);
+            p.activeExp = p.jobExp[expIdx];
             p.level = expToLevel(p.activeExp);
         } else {
             p.activeExp = 0;
@@ -630,7 +769,7 @@ std::string formatInspectReport(const SaveSourceInfo& src,
             out += "\n";
         }
 
-        out += "\n--- Party Summary (hero.sav, 10 slots, read-only) ---\n";
+        out += "\n--- Party Summary (hero.sav, 10 slots) ---\n";
         snprintf(line, sizeof(line), "  Declared count: %lu | Occupied slots: %d / %d\n",
                  (unsigned long)summary.declaredPartyCount,
                  summary.occupiedPartyCount, MIITOPIA_PARTY_SLOTS);
@@ -641,18 +780,37 @@ std::string formatInspectReport(const SaveSourceInfo& src,
             const PartyMiiSummary& p = summary.party[s];
             if (!p.occupied && firstEmpty < 0) firstEmpty = s;
             snprintf(line, sizeof(line),
-                     "  Slot %2d: %-7s | miiNZ=%d | Name=\"%s\" | Job=%u (%s) | EXP=%lu | Lv.%u | tail=%02X %02X\n",
+                     "  Slot %2d: %-7s | Name=\"%s\" | Pers=%u (%s) | Job=%u (%s) | EXP=%lu | Lv.%u | WarCry=\"%s\"\n",
                      s + 1,
                      p.occupied ? "USED" : "EMPTY",
-                     p.miidataNonZero ? 1 : 0,
                      p.nameUtf8[0] ? p.nameUtf8 : "(none)",
+                     (unsigned)p.personalityId,
+                     p.personalityName ? p.personalityName : "?",
                      (unsigned)p.jobId,
                      p.jobName,
                      (unsigned long)p.activeExp,
                      (unsigned)p.level,
-                     (unsigned)p.cfsdTailBytes[0],
-                     (unsigned)p.cfsdTailBytes[1]);
+                     p.warCryUtf8);
             out += line;
+            if (p.occupied && summary.detectedRegion != REGION_JP) {
+                snprintf(line, sizeof(line),
+                         "           Grub: HP+%u(%lu) MP+%u(%lu) Atk+%u(%lu) Def+%u(%lu) Mag+%u(%lu) Spd+%u(%lu)\n",
+                         (unsigned)p.foodBonus[0], (unsigned long)p.foodExp[0],
+                         (unsigned)p.foodBonus[1], (unsigned long)p.foodExp[1],
+                         (unsigned)p.foodBonus[2], (unsigned long)p.foodExp[2],
+                         (unsigned)p.foodBonus[3], (unsigned long)p.foodExp[3],
+                         (unsigned)p.foodBonus[4], (unsigned long)p.foodExp[4],
+                         (unsigned)p.foodBonus[5], (unsigned long)p.foodExp[5]);
+                out += line;
+                snprintf(line, sizeof(line),
+                         "           Rels: [%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]\n",
+                         (unsigned)p.relationshipExp[0], (unsigned)p.relationshipExp[1],
+                         (unsigned)p.relationshipExp[2], (unsigned)p.relationshipExp[3],
+                         (unsigned)p.relationshipExp[4], (unsigned)p.relationshipExp[5],
+                         (unsigned)p.relationshipExp[6], (unsigned)p.relationshipExp[7],
+                         (unsigned)p.relationshipExp[8], (unsigned)p.relationshipExp[9]);
+                out += line;
+            }
         }
 
         const RawSaveFile& heroFile = raw.files[1];
@@ -1026,5 +1184,263 @@ bool applyGrubBatchToRaw(const RawSaveFolder& srcRaw,
             dst[COMMON_OFF_GRUB_START + (size_t)i] = edit.stagedValues[i];
         }
     }
+    return true;
+}
+
+// --- Milestone 6a: Single-Mii Core Editor (hero.sav only, US/EU) ---
+
+static void writeU32LE(std::vector<u8>& dst, size_t offset, u32 val) {
+    dst[offset + 0u] = (u8)(val & 0xFFu);
+    dst[offset + 1u] = (u8)((val >> 8) & 0xFFu);
+    dst[offset + 2u] = (u8)((val >> 16) & 0xFFu);
+    dst[offset + 3u] = (u8)((val >> 24) & 0xFFu);
+}
+
+HeroMiiEditSession initHeroMiiEditSession(int slotIndex, const MiitopiaSaveSummary& summary) {
+    HeroMiiEditSession edit;
+    memset(&edit, 0, sizeof(edit));
+    if (slotIndex < 0 || slotIndex >= MIITOPIA_PARTY_SLOTS) slotIndex = 0;
+    const PartyMiiSummary& p = summary.party[slotIndex];
+
+    edit.slotIndex = slotIndex;
+    edit.jobId = p.jobId;
+    edit.jobName = p.jobName ? p.jobName : getJobName(p.jobId);
+    edit.levelEditable = (jobIdToExpIndex(p.jobId) >= 0);
+
+    snprintf(edit.originalNameUtf8, sizeof(edit.originalNameUtf8), "%s", p.nameUtf8);
+    snprintf(edit.stagedNameUtf8, sizeof(edit.stagedNameUtf8), "%s", p.nameUtf8);
+    edit.nameModified = false;
+
+    snprintf(edit.originalWarCryUtf8, sizeof(edit.originalWarCryUtf8), "%s", p.warCryUtf8);
+    snprintf(edit.stagedWarCryUtf8, sizeof(edit.stagedWarCryUtf8), "%s", p.warCryUtf8);
+    edit.warCryModified = false;
+
+    edit.originalPersonality = p.personalityId;
+    edit.stagedPersonality = p.personalityId;
+    edit.personalityModified = false;
+
+    edit.originalActiveExp = p.activeExp;
+    edit.originalLevel = p.level;
+    edit.stagedLevel = p.level;
+    edit.stagedActiveExp = p.activeExp;
+    edit.levelModified = false;
+
+    for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+        edit.originalFoodExp[f] = p.foodExp[f];
+        edit.originalFoodBonus[f] = p.foodBonus[f];
+        edit.stagedFoodBonus[f] = p.foodBonus[f];
+        edit.stagedFoodExp[f] = p.foodExp[f];
+        edit.foodAboveCap[f] = p.foodAboveCap[f];
+        edit.foodModified[f] = false;
+    }
+    return edit;
+}
+
+bool setHeroEditName(HeroMiiEditSession& edit, const char* utf8Name) {
+    if (!utf8Name) return false;
+    u8 utf16Buf[HERO_NAME_MAX_CHARS * 2u];
+    size_t units = utf8ToUtf16le(utf16Buf, HERO_NAME_MAX_CHARS, utf8Name);
+    if (units == 0) return false;
+    utf16leToUtf8(edit.stagedNameUtf8, sizeof(edit.stagedNameUtf8), utf16Buf, HERO_NAME_MAX_CHARS);
+    edit.nameModified = (strcmp(edit.stagedNameUtf8, edit.originalNameUtf8) != 0);
+    return true;
+}
+
+void setHeroEditWarCry(HeroMiiEditSession& edit, const char* utf8WarCry) {
+    u8 utf16Buf[HERO_WARCRY_MAX_CHARS * 2u];
+    utf8ToUtf16le(utf16Buf, HERO_WARCRY_MAX_CHARS, utf8WarCry ? utf8WarCry : "");
+    utf16leToUtf8(edit.stagedWarCryUtf8, sizeof(edit.stagedWarCryUtf8), utf16Buf, HERO_WARCRY_MAX_CHARS);
+    edit.warCryModified = (strcmp(edit.stagedWarCryUtf8, edit.originalWarCryUtf8) != 0);
+}
+
+void stepHeroEditPersonality(HeroMiiEditSession& edit, int delta) {
+    int cur = (int)edit.stagedPersonality;
+    if (cur < 0 || cur >= MIITOPIA_PERSONALITY_COUNT) cur = 0;
+    int next = (cur + delta) % MIITOPIA_PERSONALITY_COUNT;
+    if (next < 0) next += MIITOPIA_PERSONALITY_COUNT;
+    edit.stagedPersonality = (u8)next;
+    edit.personalityModified = (edit.stagedPersonality != edit.originalPersonality);
+}
+
+void stepHeroEditLevel(HeroMiiEditSession& edit, int delta) {
+    if (!edit.levelEditable) return;
+    int candidate = (int)edit.stagedLevel + delta;
+    if (candidate < 1) candidate = 1;
+    if (candidate > (int)MAX_HERO_LEVEL) candidate = (int)MAX_HERO_LEVEL;
+    edit.stagedLevel = (u8)candidate;
+    if (edit.stagedLevel == edit.originalLevel) {
+        edit.stagedActiveExp = edit.originalActiveExp;
+        edit.levelModified = false;
+    } else {
+        edit.stagedActiveExp = levelToExp(edit.stagedLevel);
+        edit.levelModified = true;
+    }
+}
+
+void setHeroEditLevelMax(HeroMiiEditSession& edit) {
+    if (!edit.levelEditable) return;
+    edit.stagedLevel = MAX_HERO_LEVEL;
+    if (edit.stagedLevel == edit.originalLevel && edit.originalActiveExp == levelToExp(MAX_HERO_LEVEL)) {
+        edit.stagedActiveExp = edit.originalActiveExp;
+        edit.levelModified = false;
+    } else {
+        edit.stagedActiveExp = levelToExp(MAX_HERO_LEVEL);
+        edit.levelModified = (edit.stagedActiveExp != edit.originalActiveExp);
+    }
+}
+
+void stepHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex, int delta) {
+    if (statIndex < 0 || statIndex >= MIITOPIA_FOOD_STAT_COUNT) return;
+    int candidate = (int)edit.stagedFoodBonus[statIndex] + delta;
+    if (candidate < 0) candidate = 0;
+    if (candidate > (int)MAX_FOOD_BONUS) candidate = (int)MAX_FOOD_BONUS;
+    edit.stagedFoodBonus[statIndex] = (u8)candidate;
+    if (edit.stagedFoodBonus[statIndex] == edit.originalFoodBonus[statIndex]) {
+        edit.stagedFoodExp[statIndex] = edit.originalFoodExp[statIndex];
+        edit.foodModified[statIndex] = false;
+    } else {
+        edit.stagedFoodExp[statIndex] = foodBonusToExp(edit.stagedFoodBonus[statIndex]);
+        edit.foodModified[statIndex] = true;
+    }
+}
+
+void setHeroEditFoodBonusMax(HeroMiiEditSession& edit, int statIndex) {
+    if (statIndex < 0 || statIndex >= MIITOPIA_FOOD_STAT_COUNT) return;
+    edit.stagedFoodBonus[statIndex] = MAX_FOOD_BONUS;
+    if (edit.stagedFoodBonus[statIndex] == edit.originalFoodBonus[statIndex] &&
+        edit.originalFoodExp[statIndex] == MAX_FOOD_EXP) {
+        edit.stagedFoodExp[statIndex] = edit.originalFoodExp[statIndex];
+        edit.foodModified[statIndex] = false;
+    } else {
+        edit.stagedFoodExp[statIndex] = MAX_FOOD_EXP;
+        edit.foodModified[statIndex] = (edit.stagedFoodExp[statIndex] != edit.originalFoodExp[statIndex]);
+    }
+}
+
+void revertHeroEditName(HeroMiiEditSession& edit) {
+    snprintf(edit.stagedNameUtf8, sizeof(edit.stagedNameUtf8), "%s", edit.originalNameUtf8);
+    edit.nameModified = false;
+}
+
+void revertHeroEditWarCry(HeroMiiEditSession& edit) {
+    snprintf(edit.stagedWarCryUtf8, sizeof(edit.stagedWarCryUtf8), "%s", edit.originalWarCryUtf8);
+    edit.warCryModified = false;
+}
+
+void revertHeroEditPersonality(HeroMiiEditSession& edit) {
+    edit.stagedPersonality = edit.originalPersonality;
+    edit.personalityModified = false;
+}
+
+void revertHeroEditLevel(HeroMiiEditSession& edit) {
+    edit.stagedLevel = edit.originalLevel;
+    edit.stagedActiveExp = edit.originalActiveExp;
+    edit.levelModified = false;
+}
+
+void revertHeroEditFoodBonus(HeroMiiEditSession& edit, int statIndex) {
+    if (statIndex < 0 || statIndex >= MIITOPIA_FOOD_STAT_COUNT) return;
+    edit.stagedFoodBonus[statIndex] = edit.originalFoodBonus[statIndex];
+    edit.stagedFoodExp[statIndex] = edit.originalFoodExp[statIndex];
+    edit.foodModified[statIndex] = false;
+}
+
+void revertAllHeroEdits(HeroMiiEditSession& edit) {
+    revertHeroEditName(edit);
+    revertHeroEditWarCry(edit);
+    revertHeroEditPersonality(edit);
+    revertHeroEditLevel(edit);
+    for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+        revertHeroEditFoodBonus(edit, f);
+    }
+}
+
+int countModifiedHeroFields(const HeroMiiEditSession& edit) {
+    int count = 0;
+    if (edit.nameModified) count++;
+    if (edit.warCryModified) count++;
+    if (edit.personalityModified) count++;
+    if (edit.levelModified) count++;
+    for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+        if (edit.foodModified[f]) count++;
+    }
+    return count;
+}
+
+bool canConfirmHeroEdit(const HeroMiiEditSession& edit) {
+    if (countModifiedHeroFields(edit) == 0) return false;
+    if (edit.nameModified && edit.stagedNameUtf8[0] == '\0') return false;
+    if (edit.personalityModified && edit.stagedPersonality >= (u8)MIITOPIA_PERSONALITY_COUNT) return false;
+    if (edit.levelModified && (!edit.levelEditable || edit.stagedLevel < 1u || edit.stagedLevel > MAX_HERO_LEVEL ||
+                               edit.stagedActiveExp > MIITOPIA_MAX_EXP)) {
+        return false;
+    }
+    for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+        if (edit.foodModified[f] && (edit.stagedFoodBonus[f] > MAX_FOOD_BONUS || edit.stagedFoodExp[f] > MAX_FOOD_EXP)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool applyHeroMiiEditToRaw(const RawSaveFolder& srcRaw,
+                           const HeroMiiEditSession& edit,
+                           RawSaveFolder& outNewRaw,
+                           std::string& outError) {
+    outError.clear();
+    if (!canConfirmHeroEdit(edit)) {
+        outError = "No valid Mii changes to apply.";
+        return false;
+    }
+    if (edit.slotIndex < 0 || edit.slotIndex >= MIITOPIA_PARTY_SLOTS) {
+        outError = "Invalid party slot index.";
+        return false;
+    }
+
+    const RawSaveFile& hero = srcRaw.files[1];
+    if (!hero.present || hero.bytes.size() < HERO_MIN_SIZE_WEST) {
+        outError = "hero.sav is missing or too small for US/EU Mii edit.";
+        return false;
+    }
+
+    const u32 slotOff = (u32)edit.slotIndex * HERO_STRIDE_WEST;
+    outNewRaw = srcRaw;
+    std::vector<u8>& dst = outNewRaw.files[1].bytes;
+
+    if (edit.nameModified) {
+        u8 buf[HERO_NAME_MAX_CHARS * 2u];
+        size_t units = utf8ToUtf16le(buf, HERO_NAME_MAX_CHARS, edit.stagedNameUtf8);
+        if (units == 0) {
+            outError = "Mii name cannot be empty.";
+            return false;
+        }
+        memcpy(&dst[slotOff + HERO_OFF_WEST_NAME], buf, sizeof(buf));
+    }
+
+    if (edit.warCryModified) {
+        u8 buf[HERO_WARCRY_MAX_CHARS * 2u];
+        utf8ToUtf16le(buf, HERO_WARCRY_MAX_CHARS, edit.stagedWarCryUtf8);
+        memcpy(&dst[slotOff + HERO_OFF_WEST_WARCRY], buf, sizeof(buf));
+    }
+
+    if (edit.personalityModified) {
+        dst[slotOff + HERO_OFF_WEST_PERSONALITY] = edit.stagedPersonality;
+    }
+
+    if (edit.levelModified) {
+        int expIdx = jobIdToExpIndex(edit.jobId);
+        if (expIdx < 0) {
+            outError = "Cannot edit level for Traveler job.";
+            return false;
+        }
+        writeU32LE(dst, slotOff + HERO_OFF_WEST_EXP + (u32)expIdx * 4u, edit.stagedActiveExp);
+    }
+
+    for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+        if (edit.foodModified[f]) {
+            writeU32LE(dst, slotOff + HERO_OFF_WEST_FOOD + (u32)f * 4u, edit.stagedFoodExp[f]);
+        }
+    }
+
     return true;
 }

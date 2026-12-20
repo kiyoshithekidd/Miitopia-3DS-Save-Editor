@@ -9,6 +9,7 @@
 #include <vector>
 
 static const int SUMMARY_ROW_COUNT = 14;
+static const int HERO_EDIT_ROW_COUNT = 10;
 static const u32 STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN | KEY_L | KEY_R;
 static const u32 BATCH_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R;
 static const u32 GRUB_STEP_KEY_MASK = KEY_DLEFT | KEY_DRIGHT;
@@ -19,6 +20,8 @@ enum MenuState {
     STATE_SOURCE_PICKER = 0,
     STATE_SUMMARY,
     STATE_PARTY_LIST,
+    STATE_EDIT_HERO_MII,
+    STATE_CONFIRM_HERO_MII,
     STATE_FILE_DETAILS,
     STATE_BACKUP_BROWSER,
     STATE_CONFIRM_RESTORE,
@@ -31,6 +34,24 @@ enum MenuState {
     STATE_RECOVERY,
     STATE_REFUSED
 };
+
+static bool promptSwkbdText(const char* hintText,
+                            const char* initialText,
+                            int maxLength,
+                            bool allowEmpty,
+                            char* outBuf,
+                            size_t outBufSize) {
+    SwkbdState swkbd;
+    swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, maxLength);
+    swkbdSetInitialText(&swkbd, initialText ? initialText : "");
+    swkbdSetHintText(&swkbd, hintText ? hintText : "");
+    swkbdSetValidation(&swkbd,
+                       allowEmpty ? SWKBD_ANYTHING : SWKBD_NOTEMPTY_NOTBLANK,
+                       0, 0);
+    swkbdSetFeatures(&swkbd, SWKBD_DEFAULT_QWERTY);
+    SwkbdButton btn = swkbdInputText(&swkbd, outBuf, outBufSize);
+    return (btn == SWKBD_BUTTON_CONFIRM);
+}
 
 static bool canClearPendingTx(const PendingTransaction& tx) {
     return (tx.diagnosis == RECOVERY_INTACT_PRE ||
@@ -91,7 +112,22 @@ static int buildTouchButtons(MenuState state,
         return 5;
     }
 
-    if (state == STATE_CONFIRM_EDIT || state == STATE_CONFIRM_SPRINKLES || state == STATE_CONFIRM_GRUB) {
+    if (state == STATE_EDIT_HERO_MII) {
+        outBtns[0] = {8.0f,   186.0f, 56.0f, 36.0f, KEY_DLEFT,  "-1",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {70.0f,  186.0f, 56.0f, 36.0f, KEY_DRIGHT, "+1",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[2] = {132.0f, 186.0f, 56.0f, 36.0f, KEY_X,      "Max",
+                      Theme::colCard(), Theme::colGold(), Theme::colTextDark()};
+        outBtns[3] = {194.0f, 186.0f, 56.0f, 36.0f, KEY_Y,      "Review",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[4] = {256.0f, 186.0f, 56.0f, 36.0f, KEY_B,      "Cancel",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 5;
+    }
+
+    if (state == STATE_CONFIRM_EDIT || state == STATE_CONFIRM_SPRINKLES ||
+        state == STATE_CONFIRM_GRUB || state == STATE_CONFIRM_HERO_MII) {
         outBtns[0] = {12.0f,  186.0f, 108.0f, 36.0f, KEY_A,     "Save",
                       Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
         outBtns[1] = {130.0f, 186.0f, 92.0f,  36.0f, KEY_B,     "Cancel",
@@ -170,7 +206,19 @@ static int buildTouchButtons(MenuState state,
         return 4;
     }
 
-    if (state == STATE_PARTY_LIST || state == STATE_FILE_DETAILS) {
+    if (state == STATE_PARTY_LIST) {
+        outBtns[0] = {12.0f,  186.0f, 64.0f, 36.0f, KEY_DUP,   "Up",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[1] = {89.0f,  186.0f, 64.0f, 36.0f, KEY_DDOWN, "Down",
+                      Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
+        outBtns[2] = {167.0f, 186.0f, 64.0f, 36.0f, KEY_A,     "Edit",
+                      Theme::colHeader(), Theme::colGold(), Theme::colTextLight()};
+        outBtns[3] = {244.0f, 186.0f, 64.0f, 36.0f, KEY_B,     "Back",
+                      Theme::colCrimson(), Theme::colGold(), Theme::colTextLight()};
+        return 4;
+    }
+
+    if (state == STATE_FILE_DETAILS) {
         outBtns[0] = {12.0f,  186.0f, 64.0f, 36.0f, KEY_DUP,   "Up",
                       Theme::colCard(), Theme::colCardBorder(), Theme::colTextDark()};
         outBtns[1] = {89.0f,  186.0f, 64.0f, 36.0f, KEY_DDOWN, "Down",
@@ -247,6 +295,7 @@ int main(int argc, char** argv) {
     ResourceEditSession editSession = initResourceEditSession(RES_GOLD, summary);
     SprinkleEditSession sprinkleSession = initSprinkleEditSession(summary);
     GrubEditSession grubSession = initGrubEditSession(summary);
+    HeroMiiEditSession heroSession = initHeroMiiEditSession(0, summary);
     GrubFilterMode grubFilter = GRUB_FILTER_ALL;
     std::vector<int> filteredGrubIndices;
     bool sessionBackedUp = false;
@@ -260,6 +309,7 @@ int main(int argc, char** argv) {
     int scrollOffset = 0;
     int summaryReturnCursor = 0;
     int backupReturnCursor = 0;
+    int partyReturnCursor = 0;
 
     auto resetSessionBackup = [&]() {
         sessionBackedUp = false;
@@ -907,10 +957,184 @@ int main(int argc, char** argv) {
         } else if (state == STATE_PARTY_LIST) {
             adjustListNav(kDown, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
             if (kDown & KEY_B) {
+                statusToast[0] = '\0';
                 state = STATE_SUMMARY;
                 cursorIndex = summaryReturnCursor;
                 scrollOffset = 0;
                 adjustListNav(0, SUMMARY_ROW_COUNT, cursorIndex, scrollOffset);
+            } else if (kDown & KEY_A) {
+                const PartyMiiSummary& p = summary.party[cursorIndex];
+                if (!p.occupied) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "Slot %d is empty (cannot edit).", cursorIndex + 1);
+                } else if (!summary.regionWriteSupported) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "JP saves are read-only in this release.");
+                } else {
+                    partyReturnCursor = cursorIndex;
+                    heroSession = initHeroMiiEditSession(cursorIndex, summary);
+                    cursorIndex = 0;
+                    scrollOffset = 0;
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_EDIT_HERO_MII;
+                }
+            }
+        } else if (state == STATE_EDIT_HERO_MII) {
+            adjustListNav(kDown, HERO_EDIT_ROW_COUNT, cursorIndex, scrollOffset);
+
+            u32 stepDown = kDown & BATCH_STEP_KEY_MASK;
+            u32 stepHeld = kHeld & BATCH_STEP_KEY_MASK;
+            u32 stepAction = 0;
+
+            if (stepDown != 0) {
+                stepAction = stepDown;
+                repeatKeyMask = stepDown;
+                repeatHoldFrames = 0;
+            } else if (repeatKeyMask != 0 && (stepHeld & repeatKeyMask) == repeatKeyMask) {
+                repeatHoldFrames++;
+                if (repeatHoldFrames >= REPEAT_DELAY_FRAMES &&
+                    ((repeatHoldFrames - REPEAT_DELAY_FRAMES) % REPEAT_INTERVAL_FRAMES) == 0) {
+                    stepAction = repeatKeyMask;
+                }
+            } else {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+            }
+
+            if (stepAction != 0) {
+                int delta = 0;
+                if (stepAction & KEY_DRIGHT) delta = 1;
+                else if (stepAction & KEY_DLEFT) delta = -1;
+                else if (stepAction & KEY_R) delta = 10;
+                else if (stepAction & KEY_L) delta = -10;
+
+                if (cursorIndex == 2) {
+                    stepHeroEditPersonality(heroSession, (delta > 0) ? 1 : -1);
+                } else if (cursorIndex == 3) {
+                    if (heroSession.levelEditable) {
+                        stepHeroEditLevel(heroSession, delta);
+                    } else {
+                        snprintf(statusToast, sizeof(statusToast),
+                                 "Traveler has no job EXP slot.");
+                    }
+                } else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
+                    stepHeroEditFoodBonus(heroSession, cursorIndex - 4, delta);
+                }
+            }
+
+            if (kDown & KEY_X) {
+                if (cursorIndex == 3) {
+                    if (heroSession.levelEditable) {
+                        setHeroEditLevelMax(heroSession);
+                        snprintf(statusToast, sizeof(statusToast), "Staged max Lv.50.");
+                    } else {
+                        snprintf(statusToast, sizeof(statusToast), "Traveler level is read-only.");
+                    }
+                } else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
+                    int f = cursorIndex - 4;
+                    setHeroEditFoodBonusMax(heroSession, f);
+                    snprintf(statusToast, sizeof(statusToast), "Staged max +99 %s.", getFoodStatName(f));
+                }
+            } else if (kDown & KEY_SELECT) {
+                if (cursorIndex == 0) revertHeroEditName(heroSession);
+                else if (cursorIndex == 1) revertHeroEditWarCry(heroSession);
+                else if (cursorIndex == 2) revertHeroEditPersonality(heroSession);
+                else if (cursorIndex == 3) revertHeroEditLevel(heroSession);
+                else if (cursorIndex >= 4 && cursorIndex < 4 + MIITOPIA_FOOD_STAT_COUNT) {
+                    revertHeroEditFoodBonus(heroSession, cursorIndex - 4);
+                }
+                snprintf(statusToast, sizeof(statusToast), "Reverted selected field.");
+            } else if (kDown & KEY_B) {
+                repeatKeyMask = 0;
+                repeatHoldFrames = 0;
+                state = STATE_PARTY_LIST;
+                cursorIndex = partyReturnCursor;
+                scrollOffset = 0;
+                adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                snprintf(statusToast, sizeof(statusToast), "Mii edit cancelled. Save untouched.");
+            } else if ((kDown & KEY_A) && cursorIndex == 0) {
+                char buf[64];
+                memset(buf, 0, sizeof(buf));
+                if (promptSwkbdText("Enter Mii Name (1-10 chars)", heroSession.stagedNameUtf8,
+                                    (int)HERO_NAME_MAX_CHARS, false, buf, sizeof(buf))) {
+                    if (setHeroEditName(heroSession, buf)) {
+                        snprintf(statusToast, sizeof(statusToast), "Staged Name: %.28s", heroSession.stagedNameUtf8);
+                    } else {
+                        snprintf(statusToast, sizeof(statusToast), "Name cannot be empty.");
+                    }
+                }
+            } else if ((kDown & KEY_A) && cursorIndex == 1) {
+                char buf[128];
+                memset(buf, 0, sizeof(buf));
+                if (promptSwkbdText("Enter War Cry (0-26 chars)", heroSession.stagedWarCryUtf8,
+                                    (int)HERO_WARCRY_MAX_CHARS, true, buf, sizeof(buf))) {
+                    setHeroEditWarCry(heroSession, buf);
+                    snprintf(statusToast, sizeof(statusToast), "Staged War Cry.");
+                }
+            } else if ((kDown & KEY_Y) || ((kDown & KEY_A) && cursorIndex >= 2)) {
+                if (!canConfirmHeroEdit(heroSession)) {
+                    snprintf(statusToast, sizeof(statusToast),
+                             "No Mii changes yet. Edit a field or [B] Cancel.");
+                } else {
+                    repeatKeyMask = 0;
+                    repeatHoldFrames = 0;
+                    statusToast[0] = '\0';
+                    state = STATE_CONFIRM_HERO_MII;
+                }
+            }
+        } else if (state == STATE_CONFIRM_HERO_MII) {
+            if (kDown & KEY_B) {
+                state = STATE_EDIT_HERO_MII;
+                snprintf(statusToast, sizeof(statusToast), "Back to Mii Editor (not saved yet).");
+            } else if ((kDown & KEY_A) && selectedSourceIdx >= 0) {
+                const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+                renderBusyFrame(ui, "Saving Party Mii...",
+                                "Backing up, writing hero.sav, verifying 7/7...", false);
+                bool createdNewBackup = false;
+                std::string createdFolderName;
+                TxResult tx = commitHeroMiiEdit(storagePaths, activeSrc,
+                                                currentRaw, summary,
+                                                heroSession,
+                                                sessionBackedUp,
+                                                sessionBackupDir,
+                                                createdNewBackup,
+                                                createdFolderName);
+                if (tx.ok) {
+                    if (createdNewBackup && !createdFolderName.empty()) {
+                        sessionBackupFolderName = createdFolderName;
+                    }
+                    bool ok = loadAndValidateSelectedSource(ui, storagePaths, activeSrc,
+                                                            currentRaw, summary, hasRawAttempt,
+                                                            nullptr, 0);
+                    if (ok) {
+                        refreshBackupLists();
+                        state = STATE_PARTY_LIST;
+                        cursorIndex = partyReturnCursor;
+                        scrollOffset = 0;
+                        adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                        if (createdNewBackup && !createdFolderName.empty()) {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Mii saved! Bak: %.42s", createdFolderName.c_str());
+                        } else {
+                            snprintf(statusToast, sizeof(statusToast),
+                                     "Mii saved & verified 7/7 SHA-256!");
+                        }
+                    } else {
+                        state = STATE_REFUSED;
+                    }
+                } else if (tx.journalLeftBehind) {
+                    inspectPendingTransaction(storagePaths, sources, pendingTx);
+                    state = STATE_RECOVERY;
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                } else {
+                    state = STATE_PARTY_LIST;
+                    cursorIndex = partyReturnCursor;
+                    scrollOffset = 0;
+                    adjustListNav(0, MIITOPIA_PARTY_SLOTS, cursorIndex, scrollOffset);
+                    snprintf(statusToast, sizeof(statusToast), "%.90s", tx.message);
+                }
             }
         } else if (state == STATE_FILE_DETAILS) {
             adjustListNav(kDown, MIITOPIA_FILE_COUNT, cursorIndex, scrollOffset);
@@ -1091,7 +1315,8 @@ int main(int argc, char** argv) {
 
             snprintf(valBuf, sizeof(valBuf), "%d / %d Miis >",
                      summary.occupiedPartyCount, MIITOPIA_PARTY_SLOTS);
-            pushRow("Party Summary (Read-Only)", valBuf, Theme::colHeader(), UI_ICON_PARTY);
+            pushRow(summary.regionWriteSupported ? "Party & Mii Editor" : "Party Summary (Read-Only)",
+                    valBuf, Theme::colHeader(), UI_ICON_PARTY);
 
             pushRow("Save File Details (7 Files)", "Inspect >", Theme::colHeader(), UI_ICON_FILES);
             pushRow("Write Inspect Log to SD", "Export", Theme::colHeader(), UI_ICON_LOG);
@@ -1527,15 +1752,214 @@ int main(int argc, char** argv) {
                 }
                 rows.push_back(r);
             }
-            drawTopListFrame(ui, "Party Summary (Read-Only)",
+            drawTopListFrame(ui,
+                             summary.regionWriteSupported ? "Party & Mii Editor" : "Party Summary (Read-Only)",
                              getRegionCode(summary.detectedRegion),
                              getSourceTag(activeSrc.type),
-                             true,
+                             !summary.regionWriteSupported,
                              rows, cursorIndex, scrollOffset);
-            snprintf(statusBanner, sizeof(statusBanner),
-                     "hero.sav (10 Inn Slots) - Read-Only");
+            snprintf(statusBanner, sizeof(statusBanner), "%s",
+                     summary.regionWriteSupported
+                         ? "Select an occupied Mii to edit (hero.sav)"
+                         : "hero.sav (10 Inn Slots) - Read-Only");
+            snprintf(bottomHint, sizeof(bottomHint), "%s",
+                     summary.regionWriteSupported
+                         ? "[A] Edit Mii (Name/Pers/Lv/Grub)   [B] Back\n[Up/Down] Scroll Party   [START] Exit"
+                         : "[Up/Down] Scroll Party   [B] Back\n[START] Exit");
+        } else if (state == STATE_EDIT_HERO_MII) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushRow = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_PARTY) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+            char valBuf[64];
+
+            // Row 0: Name
+            if (heroSession.nameModified) {
+                snprintf(valBuf, sizeof(valBuf), "%.20s*", heroSession.stagedNameUtf8);
+                pushRow("Name [A: Keyboard]", valBuf, Theme::colOkGreen());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "%.20s", heroSession.stagedNameUtf8);
+                pushRow("Name [A: Keyboard]", valBuf, Theme::colHeader());
+            }
+
+            // Row 1: War Cry
+            if (heroSession.warCryModified) {
+                snprintf(valBuf, sizeof(valBuf), "%.22s*",
+                         heroSession.stagedWarCryUtf8[0] ? heroSession.stagedWarCryUtf8 : "(Empty)");
+                pushRow("War Cry [A: Keyboard]", valBuf, Theme::colOkGreen());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "%.22s",
+                         heroSession.stagedWarCryUtf8[0] ? heroSession.stagedWarCryUtf8 : "(Empty)");
+                pushRow("War Cry [A: Keyboard]", valBuf, Theme::colHeader());
+            }
+
+            // Row 2: Personality
+            if (heroSession.personalityModified) {
+                snprintf(valBuf, sizeof(valBuf), "%s -> %s",
+                         getPersonalityName(heroSession.originalPersonality),
+                         getPersonalityName(heroSession.stagedPersonality));
+                pushRow("Personality", valBuf, Theme::colOkGreen());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "%s", getPersonalityName(heroSession.stagedPersonality));
+                pushRow("Personality", valBuf, Theme::colHeader());
+            }
+
+            // Row 3: Level (Current Job)
+            char lvlLbl[48];
+            snprintf(lvlLbl, sizeof(lvlLbl), "Level (%s)", heroSession.jobName);
+            if (!heroSession.levelEditable) {
+                pushRow(lvlLbl, "Read-Only", Theme::colTextMuted());
+            } else if (heroSession.levelModified) {
+                snprintf(valBuf, sizeof(valBuf), "Lv.%u -> Lv.%u",
+                         (unsigned)heroSession.originalLevel, (unsigned)heroSession.stagedLevel);
+                pushRow(lvlLbl, valBuf, Theme::colOkGreen());
+            } else {
+                snprintf(valBuf, sizeof(valBuf), "Lv.%u (%lu EXP)",
+                         (unsigned)heroSession.stagedLevel, (unsigned long)heroSession.stagedActiveExp);
+                pushRow(lvlLbl, valBuf, Theme::colHeader());
+            }
+
+            // Rows 4..9: Grub Stat Boosts (+0..+99)
+            for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT; f++) {
+                char fLbl[32];
+                snprintf(fLbl, sizeof(fLbl), "Grub %s", getFoodStatName(f));
+                if (heroSession.foodModified[f]) {
+                    snprintf(valBuf, sizeof(valBuf), "+%u -> +%u",
+                             (unsigned)heroSession.originalFoodBonus[f],
+                             (unsigned)heroSession.stagedFoodBonus[f]);
+                    pushRow(fLbl, valBuf, Theme::colOkGreen(), UI_ICON_BANANAS);
+                } else {
+                    snprintf(valBuf, sizeof(valBuf), "+%u%s",
+                             (unsigned)heroSession.stagedFoodBonus[f],
+                             heroSession.foodAboveCap[f] ? " (>cap)" : "");
+                    pushRow(fLbl, valBuf,
+                            heroSession.foodAboveCap[f] ? Theme::colCrimson() : Theme::colHeader(),
+                            UI_ICON_BANANAS);
+                }
+            }
+
+            char hdrTitle[48];
+            snprintf(hdrTitle, sizeof(hdrTitle), "Edit Mii #%d: %.20s",
+                     heroSession.slotIndex + 1, heroSession.stagedNameUtf8);
+            drawTopListFrame(ui, hdrTitle,
+                             getRegionCode(summary.detectedRegion),
+                             getSourceTag(activeSrc.type),
+                             false, rows, cursorIndex, scrollOffset);
+
+            int modCnt = countModifiedHeroFields(heroSession);
+            if (cursorIndex == 2) {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "Food likes are fixed at creation & don't change.");
+            } else {
+                snprintf(statusBanner, sizeof(statusBanner),
+                         "hero.sav Slot %d | %d field(s) modified",
+                         heroSession.slotIndex + 1, modCnt);
+            }
+            if (cursorIndex <= 1) {
+                snprintf(bottomHint, sizeof(bottomHint),
+                         "[A] Open 3DS Keyboard   [SEL] Revert Field\n"
+                         "[Y] Review (%d)   [B] Cancel All",
+                         modCnt);
+            } else {
+                snprintf(bottomHint, sizeof(bottomHint),
+                         "[</>] -/+1  [L/R] -/+10  [X] Max  [SEL] Revert\n"
+                         "[Y/A] Review (%d)   [B] Cancel All",
+                         modCnt);
+            }
+        } else if (state == STATE_CONFIRM_HERO_MII) {
+            const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
+            std::vector<UIRow> rows;
+            auto pushInfo = [&](const char* lbl, const char* val, u32 col, UIIconId ic = UI_ICON_NONE) {
+                UIRow r;
+                snprintf(r.label, sizeof(r.label), "%.63s", lbl);
+                snprintf(r.value, sizeof(r.value), "%.47s", val);
+                r.valueColor = col;
+                r.icon = ic;
+                rows.push_back(r);
+            };
+
+            int totalMod = countModifiedHeroFields(heroSession);
+            int shown = 0;
+            char tr[48];
+
+            if (heroSession.nameModified && shown < 4) {
+                snprintf(tr, sizeof(tr), "%.12s -> %.12s",
+                         heroSession.originalNameUtf8, heroSession.stagedNameUtf8);
+                pushInfo("Name", tr, Theme::colOkGreen(), UI_ICON_PARTY);
+                shown++;
+            }
+            if (heroSession.warCryModified && shown < 4) {
+                snprintf(tr, sizeof(tr), "%.10s -> %.10s",
+                         heroSession.originalWarCryUtf8[0] ? heroSession.originalWarCryUtf8 : "(Empty)",
+                         heroSession.stagedWarCryUtf8[0] ? heroSession.stagedWarCryUtf8 : "(Empty)");
+                pushInfo("War Cry", tr, Theme::colOkGreen(), UI_ICON_PARTY);
+                shown++;
+            }
+            if (heroSession.personalityModified && shown < 4) {
+                snprintf(tr, sizeof(tr), "%s -> %s",
+                         getPersonalityName(heroSession.originalPersonality),
+                         getPersonalityName(heroSession.stagedPersonality));
+                pushInfo("Personality", tr, Theme::colOkGreen(), UI_ICON_PARTY);
+                shown++;
+            }
+            if (heroSession.levelModified && shown < 4) {
+                snprintf(tr, sizeof(tr), "Lv.%u -> Lv.%u (%lu EXP)",
+                         (unsigned)heroSession.originalLevel,
+                         (unsigned)heroSession.stagedLevel,
+                         (unsigned long)heroSession.stagedActiveExp);
+                pushInfo("Level", tr, Theme::colOkGreen(), UI_ICON_PARTY);
+                shown++;
+            }
+            for (int f = 0; f < MIITOPIA_FOOD_STAT_COUNT && shown < 4; f++) {
+                if (heroSession.foodModified[f]) {
+                    char fLbl[32];
+                    snprintf(fLbl, sizeof(fLbl), "Grub %s", getFoodStatName(f));
+                    snprintf(tr, sizeof(tr), "+%u -> +%u (%lu EXP)",
+                             (unsigned)heroSession.originalFoodBonus[f],
+                             (unsigned)heroSession.stagedFoodBonus[f],
+                             (unsigned long)heroSession.stagedFoodExp[f]);
+                    pushInfo(fLbl, tr, Theme::colOkGreen(), UI_ICON_BANANAS);
+                    shown++;
+                }
+            }
+            if (totalMod > shown) {
+                snprintf(tr, sizeof(tr), "+%d more field(s)", totalMod - shown);
+                pushInfo("Additional", tr, Theme::colOkGreen());
+            }
+
+            pushInfo("File Written", "hero.sav (CFSD untouched)", Theme::colHeader(), UI_ICON_FILES);
+            char backupStat[48];
+            if (sessionBackedUp && !sessionBackupFolderName.empty()) {
+                snprintf(backupStat, sizeof(backupStat), "Protected: %.34s",
+                         sessionBackupFolderName.c_str());
+            } else {
+                snprintf(backupStat, sizeof(backupStat), "Auto-backup 7 files first");
+            }
+            pushInfo("Backup Status", backupStat,
+                     sessionBackedUp ? Theme::colOkGreen() : Theme::colCrimson(),
+                     sessionBackedUp ? UI_ICON_OK : UI_ICON_BACKUP);
+
+            char cardSub[48];
+            snprintf(cardSub, sizeof(cardSub), "Save Slot #%d (%.16s)?",
+                     heroSession.slotIndex + 1, heroSession.stagedNameUtf8);
+            drawTopDetailCardFrame(ui, "Confirm Party Mii Edit",
+                                   cardSub,
+                                   true,
+                                   getRegionCode(summary.detectedRegion),
+                                   getSourceTag(activeSrc.type),
+                                   false, rows,
+                                   "Press [A] to write hero.sav & verify 7/7 SHA-256. "
+                                   "Press [B] to go back without writing.");
+            snprintf(statusBanner, sizeof(statusBanner), "Confirm %d Mii Change(s)", totalMod);
             snprintf(bottomHint, sizeof(bottomHint),
-                     "[Up/Down] Scroll Party   [B] Back\n"
+                     "[A] Confirm & Save hero.sav\n"
+                     "[B] Back to Mii Editor (No Write)\n"
                      "[START] Exit");
         } else if (state == STATE_FILE_DETAILS) {
             const SaveSourceInfo& activeSrc = sources[selectedSourceIdx];
